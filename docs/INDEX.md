@@ -1,10 +1,10 @@
 # faygolover's Zone Artifacts — указатель кода
 
-Создано `python _family/tools/mapgen.py`, версия мода 0.1.41.4.
+Создано `python _family/tools/mapgen.py`, версия мода 0.1.41.5.
 **Руками не править**: пересоздаётся скриптом. Смысл, потоки работы и рецепты — в `docs/MAP.md`.
 Разбор по шаблонам, без компиляции: необычно оформленная регистрация может отсутствовать в списках.
 
-Всего: 210 файлов, 29171 строк Java.
+Всего: 210 файлов, 29204 строк Java.
 
 ## 1. Пакеты
 
@@ -20,13 +20,13 @@
 | `faygolover.zoneartifacts.client.distortion` | 2 | 579 |
 | `faygolover.zoneartifacts.client.dymka` | 1 | 179 |
 | `faygolover.zoneartifacts.client.ezhik` | 1 | 202 |
-| `faygolover.zoneartifacts.client.fantom` | 1 | 130 |
+| `faygolover.zoneartifacts.client.fantom` | 1 | 134 |
 | `faygolover.zoneartifacts.client.firefly` | 1 | 177 |
 | `faygolover.zoneartifacts.client.fog` | 1 | 186 |
 | `faygolover.zoneartifacts.client.fx` | 4 | 761 |
 | `faygolover.zoneartifacts.client.gear` | 1 | 45 |
 | `faygolover.zoneartifacts.client.gravi` | 2 | 186 |
-| `faygolover.zoneartifacts.client.gravity` | 7 | 1628 |
+| `faygolover.zoneartifacts.client.gravity` | 7 | 1639 |
 | `faygolover.zoneartifacts.client.kamerton` | 1 | 256 |
 | `faygolover.zoneartifacts.client.khlopushka` | 1 | 202 |
 | `faygolover.zoneartifacts.client.kisel` | 2 | 479 |
@@ -40,7 +40,7 @@
 | `faygolover.zoneartifacts.client.rust` | 2 | 538 |
 | `faygolover.zoneartifacts.client.sumrak` | 1 | 241 |
 | `faygolover.zoneartifacts.client.swamp` | 1 | 275 |
-| `faygolover.zoneartifacts.client.tesla` | 12 | 1803 |
+| `faygolover.zoneartifacts.client.tesla` | 12 | 1821 |
 | `faygolover.zoneartifacts.client.thermal` | 5 | 788 |
 | `faygolover.zoneartifacts.client.web` | 1 | 360 |
 | `faygolover.zoneartifacts.compat` | 2 | 89 |
@@ -149,7 +149,7 @@
 - `EzhikRenderer`, 202 — The Hedgehog: an urchin buried in the host block — every spike runs out of one centre under the face, all alike, and only the part that pierces the face is seen: long in the middle, the rim ones mere stubs.
 
 ### `faygolover.zoneartifacts.client.fantom`
-- `FantomClient`, 130 — Phantom light: pale blue-white lights, each drawn out upright a little, set tightly in five close upright lines (the two outer ones shorter), the row across the way the GM faced when placing it, standing on the anomaly's block.
+- `FantomClient`, 134 — Phantom light: pale blue-white lights, each drawn out upright a little, set tightly in five close upright lines (the two outer ones shorter), the row across the way the GM faced when placing it, standing on the anomaly's block.
 
 ### `faygolover.zoneartifacts.client.firefly`
 - `FireflyClient`, 177 — The Firefly: small lights wandering about their zone on slow, looping paths, never higher than the targeting tuner above the ground, now and then dimming; each lays a faint glow on the ground under it.
@@ -172,7 +172,7 @@
 
 ### `faygolover.zoneartifacts.client.gravity`
 - `BloodParticle`, 64 — A drop of blood: flies where it's sent, falls, and stays put a moment where it lands.
-- `GoreClient`, 216 — Gore for Voronka and Karusel kills: the body vanishes at once (instead of the vanilla death tilt), drops of blood fly off, and blotches of blood are left on the blocks around, fading after a minute or so.
+- `GoreClient`, 227 — Gore for Voronka and Karusel kills: the body vanishes at once (instead of the vanilla death tilt), drops of blood fly off, and blotches of blood are left on the blocks around, fading after a minute or so.
 - `GravityClientHandler`, 713 — Client side of the gravitational anomalies: your own player's movement (the client owns it, so the pull, the whirl and the cushion are applied here, with the same physics the server uses for mobs — Gravity); throws, damage and sho…
 - `GravityLoopSound`, 52 — A gravitational anomaly's idle loop (Voronka's hum).
 - `GravityRenderer`, 388 — The gravitational anomalies' look (no shaders — the "distortion" is faked): debris — tiny spinning blocks, drawn with the real block models; Plesh — a flattened, dusty patch on the ground; while pulling, rings of pressure closing …
@@ -238,7 +238,7 @@
 - `CometLateRender`, 23 — Draws the Comets after the entities and the clouds (see CometRenderer#render).
 - `CometRenderer`, 414 — The Comet: a blazing point at the center that slowly shifts between orange and yellow, wrapped in a halo (the Cold Comet: the same in soul-fire blue and cyan), with prominences — arches of flame that rise off the surface and sink …
 - `FireDraw`, 93 — Fire geometry for the Comet and the Razlom, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled) like LightningDraw, but with a width and a colour per point, so tongues of flame can taper and shade from a ho…
-- `LightningDraw`, 113 — Lightning geometry for the Tesla, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled).
+- `LightningDraw`, 131 — Lightning geometry for the Tesla, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled).
 - `TeslaClientCache`, 53 — Client-side copy of the Tesla routes in the current dimension.
 - `TeslaClientHandler`, 153 — Client-side Tesla behaviour: starting each visible Tesla's idle loop, and turning left-clicks on waypoints into TeslaWaypointClickPackets.
 - `TeslaClientSetup`, 34 — Mod-bus client setup: every entity type needs a renderer registered, or the client crashes the moment one is sent to it.

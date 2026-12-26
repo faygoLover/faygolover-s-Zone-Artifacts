@@ -53,7 +53,22 @@ public final class GoreClient {
     /** A blotch on a block face: an irregular blob, seeded, darker in the middle (blood, or a
      *  chemical burn — {@link #addStain}). */
     private record Decal(Vec3 center, Vec3 normal, Vec3 t, Vec3 b, double size, long seed, long born, long dies,
-                         int outerRgb, int outerAlpha, int innerRgb, int innerAlpha) {
+                         int outerRgb, int outerAlpha, int innerRgb, int innerAlpha, float[] outerRim, float[] innerRim) {
+    }
+
+    private static final int RIM = 12;
+
+    /** Rim points of a blob relative to the decal's center; computed once, the shape never changes. */
+    private static float[] rim(RandomSource shape, Vec3 t, Vec3 b, double size) {
+        float[] out = new float[RIM * 3];
+        for (int i = 0; i < RIM; i++) {
+            double radius = size * (0.6 + shape.nextDouble() * 0.45), a = Math.PI * 2.0 * i / RIM;
+            double u = Math.cos(a) * radius, v = Math.sin(a) * radius;
+            out[i * 3] = (float) (t.x * u + b.x * v);
+            out[i * 3 + 1] = (float) (t.y * u + b.y * v);
+            out[i * 3 + 2] = (float) (t.z * u + b.z * v);
+        }
+        return out;
     }
 
     private static final int BLOOD_OUTER = 0x5F0404;
@@ -122,8 +137,12 @@ public final class GoreClient {
         Vec3 b0 = n.cross(t0).normalize();
         Vec3 t = t0.scale(Math.cos(angle)).add(b0.scale(Math.sin(angle)));
         Vec3 b = n.cross(t).normalize();
-        DECALS.add(new Decal(hit.getLocation().add(n.scale(0.004 + random.nextDouble() * 0.004)), n, t, b, size, random.nextLong(), now, now + lifeTicks,
-                outerRgb, outerAlpha, innerRgb, innerAlpha));
+        Vec3 at = hit.getLocation().add(n.scale(0.004 + random.nextDouble() * 0.004));
+        long seed = random.nextLong();
+        RandomSource shape = RandomSource.create(seed);
+        float[] outerRim = rim(shape, t, b, size), innerRim = rim(shape, t, b, size * 0.55);
+        DECALS.add(new Decal(at, n, t, b, size, seed, now, now + lifeTicks,
+                outerRgb, outerAlpha, innerRgb, innerAlpha, outerRim, innerRim));
         while (DECALS.size() > MAX_DECALS) DECALS.remove(0);
     }
 
@@ -180,11 +199,10 @@ public final class GoreClient {
             }
             if (decal.center().distanceToSqr(cam) > 64 * 64) continue;
             float fade = Math.min(1.0f, (decal.dies() - now) / (float) FADE_TICKS);
-            RandomSource shape = RandomSource.create(decal.seed());
             int o = decal.outerRgb();
             int in = decal.innerRgb();
-            blob(buffer, matrix, decal, 1.0, shape, (int) (decal.outerAlpha() * fade), (o >> 16) & 0xFF, (o >> 8) & 0xFF, o & 0xFF);
-            blob(buffer, matrix, decal, 0.55, shape, (int) (decal.innerAlpha() * fade), (in >> 16) & 0xFF, (in >> 8) & 0xFF, in & 0xFF);
+            blob(buffer, matrix, decal.center(), decal.outerRim(), (int) (decal.outerAlpha() * fade), (o >> 16) & 0xFF, (o >> 8) & 0xFF, o & 0xFF);
+            blob(buffer, matrix, decal.center(), decal.innerRim(), (int) (decal.innerAlpha() * fade), (in >> 16) & 0xFF, (in >> 8) & 0xFF, in & 0xFF);
         }
 
         BufferUploader.drawWithShader(buffer.end());
@@ -194,22 +212,15 @@ public final class GoreClient {
         poseStack.popPose();
     }
 
-    /** An irregular round blob on the decal's face, as a fan of triangles (quads with a repeated corner). */
-    private static void blob(BufferBuilder buffer, Matrix4f m, Decal d, double scale, RandomSource shape,
-                             int alpha, int r, int g, int b) {
-        int points = 12;
-        double[] radii = new double[points];
-        for (int i = 0; i < points; i++) radii[i] = d.size() * scale * (0.6 + shape.nextDouble() * 0.45);
-        Vec3 c = d.center();
-        for (int i = 0; i < points; i++) {
-            double a0 = Math.PI * 2.0 * i / points;
-            double a1 = Math.PI * 2.0 * (i + 1) / points;
-            Vec3 p0 = c.add(d.t().scale(Math.cos(a0) * radii[i])).add(d.b().scale(Math.sin(a0) * radii[i]));
-            Vec3 p1 = c.add(d.t().scale(Math.cos(a1) * radii[(i + 1) % points])).add(d.b().scale(Math.sin(a1) * radii[(i + 1) % points]));
+    /** An irregular round blob on the decal's face: a fan, one quad per two slices (its triangles share the center). */
+    private static void blob(BufferBuilder buffer, Matrix4f m, Vec3 c, float[] rim, int alpha, int r, int g, int b) {
+        int edge = (int) (alpha * 0.85);
+        for (int i = 0; i < RIM; i += 2) {
             buffer.vertex(m, (float) c.x, (float) c.y, (float) c.z).color(r, g, b, alpha).endVertex();
-            buffer.vertex(m, (float) p0.x, (float) p0.y, (float) p0.z).color(r, g, b, (int) (alpha * 0.85)).endVertex();
-            buffer.vertex(m, (float) p1.x, (float) p1.y, (float) p1.z).color(r, g, b, (int) (alpha * 0.85)).endVertex();
-            buffer.vertex(m, (float) p1.x, (float) p1.y, (float) p1.z).color(r, g, b, (int) (alpha * 0.85)).endVertex();
+            for (int k = i; k <= i + 2; k++) {
+                int o = k % RIM * 3;
+                buffer.vertex(m, (float) (c.x + rim[o]), (float) (c.y + rim[o + 1]), (float) (c.z + rim[o + 2])).color(r, g, b, edge).endVertex();
+            }
         }
     }
 }

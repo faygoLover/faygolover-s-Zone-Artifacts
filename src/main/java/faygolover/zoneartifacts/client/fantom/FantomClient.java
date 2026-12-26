@@ -78,6 +78,10 @@ public final class FantomClient {
             float fade = (float) Mth.clamp((dist - gone) / (full - gone), 0.0, 1.0);
             fade = fade * fade * (3.0f - 2.0f * fade);
             if (fade <= 0.01f) continue;
+            // Behind the camera: hundreds of lights per anomaly, nothing of them on screen.
+            double reach = size * 2.0 / 7.0 + 1.0 + Math.max(1.0, dist / 40.0);
+            if (event.getFrustum() != null && !event.getFrustum().isVisible(new net.minecraft.world.phys.AABB(
+                    base.x - reach, base.y - reach, base.z - reach, base.x + reach, base.y + size * 1.2 + reach, base.z + reach))) continue;
             if (vc == null) {
                 poseStack = event.getPoseStack();
                 poseStack.pushPose();

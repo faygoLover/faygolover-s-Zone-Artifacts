@@ -78,8 +78,8 @@ public final class LightningDraw {
 
     /**
      * A soft round glow facing the camera: a fan from a bright center fading to fully transparent
-     * at the rim. Each fan slice is a quad with a repeated corner (i.e. a triangle), wound so its
-     * front faces the camera.
+     * at the rim. One quad covers two fan slices (its two triangles share the center), wound so the
+     * front faces the camera. No objects per vertex: Fantom draws hundreds of these per frame.
      */
     public static void glow(Matrix4f matrix, VertexConsumer buffer, Vec3 center, double radius, Vec3 camPos,
                             int r, int g, int b, int centerAlpha, int slices) {
@@ -91,19 +91,37 @@ public final class LightningDraw {
         Vec3 right = toCam.cross(up).normalize();
         Vec3 upOnPlane = right.cross(toCam).normalize();
 
-        Vec3 prev = rim(center, right, upOnPlane, radius, 0);
-        for (int i = 1; i <= slices; i++) {
-            Vec3 next = rim(center, right, upOnPlane, radius, 2.0 * Math.PI * i / slices);
-            vertex(buffer, matrix, center, r, g, b, centerAlpha);
-            vertex(buffer, matrix, next, r, g, b, 0);
-            vertex(buffer, matrix, prev, r, g, b, 0);
-            vertex(buffer, matrix, prev, r, g, b, 0);
-            prev = next;
+        double[] circle = circle(slices);
+        for (int i = 0; i < slices; i += 2) {
+            buffer.vertex(matrix, (float) center.x, (float) center.y, (float) center.z).color(r, g, b, centerAlpha).endVertex();
+            rim(buffer, matrix, center, right, upOnPlane, radius, circle, Math.min(i + 2, slices), r, g, b);
+            rim(buffer, matrix, center, right, upOnPlane, radius, circle, i + 1, r, g, b);
+            rim(buffer, matrix, center, right, upOnPlane, radius, circle, i, r, g, b);
         }
     }
 
-    private static Vec3 rim(Vec3 center, Vec3 right, Vec3 up, double radius, double angle) {
-        return center.add(right.scale(Math.cos(angle) * radius)).add(up.scale(Math.sin(angle) * radius));
+    /** cos, sin of each rim point by slice count (render thread only). */
+    private static final double[][] CIRCLES = new double[65][];
+
+    private static double[] circle(int slices) {
+        double[] c = slices < CIRCLES.length ? CIRCLES[slices] : null;
+        if (c == null) {
+            c = new double[(slices + 1) * 2];
+            for (int i = 0; i <= slices; i++) {
+                double angle = 2.0 * Math.PI * i / slices;
+                c[i * 2] = Math.cos(angle);
+                c[i * 2 + 1] = Math.sin(angle);
+            }
+            if (slices < CIRCLES.length) CIRCLES[slices] = c;
+        }
+        return c;
+    }
+
+    private static void rim(VertexConsumer buffer, Matrix4f matrix, Vec3 center, Vec3 right, Vec3 up, double radius,
+                            double[] circle, int i, int r, int g, int b) {
+        double u = circle[i * 2] * radius, v = circle[i * 2 + 1] * radius;
+        buffer.vertex(matrix, (float) (center.x + right.x * u + up.x * v), (float) (center.y + right.y * u + up.y * v),
+                (float) (center.z + right.z * u + up.z * v)).color(r, g, b, 0).endVertex();
     }
 
     private static void vertex(VertexConsumer buffer, Matrix4f matrix, Vec3 pos, int r, int g, int b, int a) {
