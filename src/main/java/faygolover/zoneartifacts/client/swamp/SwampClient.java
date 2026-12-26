@@ -17,7 +17,7 @@ import faygolover.zoneartifacts.client.ClientAnomalyCache;
 import faygolover.zoneartifacts.network.SyncAnomaliesPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -56,6 +56,16 @@ public final class SwampClient {
     private static final Map<Entity, Boolean> WAS_ON_GROUND = new WeakHashMap<>();
     private static final int RIPPLE_LIFE = 70;
     private static final int SEGMENTS = 40;
+    private static final double[] SEG_COS = new double[SEGMENTS + 1];
+    private static final double[] SEG_SIN = new double[SEGMENTS + 1];
+
+    static {
+        for (int i = 0; i <= SEGMENTS; i++) {
+            double a = Math.PI * 2.0 * i / SEGMENTS;
+            SEG_COS[i] = Math.cos(a);
+            SEG_SIN[i] = Math.sin(a);
+        }
+    }
 
     private record Ripple(Vec3 at, long born, float strength, Swamp.Columns cols) {
     }
@@ -196,15 +206,25 @@ public final class SwampClient {
     @SubscribeEvent
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
         if (LatePass.deferred(event)) return;
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) return;
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS || RIPPLES.isEmpty()) return;
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) return;
-        List<SwampPhysics.Zone> zones = zones(level);
-        if (zones.isEmpty()) return;
         float partial = event.getPartialTick();
         long now = level.getGameTime();
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
+        boolean any = false;
+        for (Ripple r : RIPPLES) {
+            if (faygolover.zoneartifacts.client.ClientAnomalyCache.hiddenAt(r.at())) continue;
+            float age = (now - r.born() + partial) / RIPPLE_LIFE;
+            if (age > 1.0f) continue;
+            if (frustum != null && !frustum.isVisible(new AABB(r.at().x - 3.0, r.at().y - 0.5, r.at().z - 3.0,
+                    r.at().x + 3.0, r.at().y + 0.5, r.at().z + 3.0))) continue;
+            any = true;
+            break;
+        }
+        if (!any) return;
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
@@ -219,11 +239,12 @@ public final class SwampClient {
         RenderSystem.depthMask(false);
         BufferBuilder buffer = Tesselator.getInstance().getBuilder();
         buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        for (Iterator<Ripple> it = RIPPLES.iterator(); it.hasNext(); ) {
-            Ripple r = it.next();
+        for (Ripple r : RIPPLES) {
             if (faygolover.zoneartifacts.client.ClientAnomalyCache.hiddenAt(r.at())) continue;
             float age = (now - r.born() + partial) / RIPPLE_LIFE;
             if (age > 1.0f) continue;
+            if (frustum != null && !frustum.isVisible(new AABB(r.at().x - 3.0, r.at().y - 0.5, r.at().z - 3.0,
+                    r.at().x + 3.0, r.at().y + 0.5, r.at().z + 3.0))) continue;
             ring(buffer, m, r, age);
         }
         BufferUploader.drawWithShader(buffer.end());
@@ -247,23 +268,25 @@ public final class SwampClient {
                              int red, int green, int blue, float alpha) {
         if (alpha <= 0.004f) return;
         double mid = (r0 + r1) * 0.5;
+        double rx = r.at().x, rz = r.at().z;
+        int alphaInt = (int) (255 * alpha);
         for (int i = 0; i < SEGMENTS; i++) {
-            double a0 = Math.PI * 2.0 * i / SEGMENTS;
-            double a1 = Math.PI * 2.0 * (i + 1) / SEGMENTS;
-            double cx0 = r.at().x + Math.cos(a0) * mid;
-            double cz0 = r.at().z + Math.sin(a0) * mid;
-            double cx1 = r.at().x + Math.cos(a1) * mid;
-            double cz1 = r.at().z + Math.sin(a1) * mid;
-            int k0 = r.cols().depthAt(cx0, cz0) > 0 ? (int) (255 * alpha) : 0;
-            int k1 = r.cols().depthAt(cx1, cz1) > 0 ? (int) (255 * alpha) : 0;
+            double c0 = SEG_COS[i], s0 = SEG_SIN[i];
+            double c1 = SEG_COS[i + 1], s1 = SEG_SIN[i + 1];
+            double cx0 = rx + c0 * mid;
+            double cz0 = rz + s0 * mid;
+            double cx1 = rx + c1 * mid;
+            double cz1 = rz + s1 * mid;
+            int k0 = r.cols().depthAt(cx0, cz0) > 0 ? alphaInt : 0;
+            int k1 = r.cols().depthAt(cx1, cz1) > 0 ? alphaInt : 0;
             if (k0 == 0 && k1 == 0) continue;
-            put(buffer, m, r.at().x + Math.cos(a0) * r0, y, r.at().z + Math.sin(a0) * r0, red, green, blue, 0);
+            put(buffer, m, rx + c0 * r0, y, rz + s0 * r0, red, green, blue, 0);
             put(buffer, m, cx0, y, cz0, red, green, blue, k0);
             put(buffer, m, cx1, y, cz1, red, green, blue, k1);
-            put(buffer, m, r.at().x + Math.cos(a1) * r0, y, r.at().z + Math.sin(a1) * r0, red, green, blue, 0);
+            put(buffer, m, rx + c1 * r0, y, rz + s1 * r0, red, green, blue, 0);
             put(buffer, m, cx0, y, cz0, red, green, blue, k0);
-            put(buffer, m, r.at().x + Math.cos(a0) * r1, y, r.at().z + Math.sin(a0) * r1, red, green, blue, 0);
-            put(buffer, m, r.at().x + Math.cos(a1) * r1, y, r.at().z + Math.sin(a1) * r1, red, green, blue, 0);
+            put(buffer, m, rx + c0 * r1, y, rz + s0 * r1, red, green, blue, 0);
+            put(buffer, m, rx + c1 * r1, y, rz + s1 * r1, red, green, blue, 0);
             put(buffer, m, cx1, y, cz1, red, green, blue, k1);
         }
     }

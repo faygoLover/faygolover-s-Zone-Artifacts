@@ -17,6 +17,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.resources.ResourceKey;
@@ -24,6 +25,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -264,41 +266,56 @@ public final class WebClient {
                 || faygolover.zoneartifacts.compat.CuriosWorn.any(player, s -> isLight(lightMap, s))
                 || faygolover.zoneartifacts.compat.CoreLight.carried(player);
         Vec3 look = player.getViewVector(partial);
+        Vec3 eyePos = player.getEyePosition(partial);
         float skyDarken = level.getSkyDarken(partial);
+        Frustum frustum = event.getFrustum();
 
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
         Matrix4f m = poseStack.last().pose();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        VertexConsumer vc = buffers.getBuffer(GlowRenderType.GLOW);
+        VertexConsumer vc = null;
         BlockPos.MutableBlockPos lp = new BlockPos.MutableBlockPos();
         for (Web w : list) {
             float glint = Mth.clamp(w.intensity() / 3.0f, 0.3f, 2.0f);
             for (Strand s : w.strands()) {
                 if (s.broken) continue;
-                Vec3 mid = s.a.add(s.b).scale(0.5);
-                double len = s.a.distanceTo(s.b);
+                double mx = (s.a.x + s.b.x) * 0.5, my = (s.a.y + s.b.y) * 0.5, mz = (s.a.z + s.b.z) * 0.5;
+                double ddx = s.b.x - s.a.x, ddy = s.b.y - s.a.y, ddz = s.b.z - s.a.z;
+                double len = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
                 double reach = tool ? NEAR : SEEN + len * 0.5;
-                if (mid.distanceToSqr(cam) > reach * reach) continue;
+                double cdx = mx - cam.x, cdy = my - cam.y, cdz = mz - cam.z;
+                if (cdx * cdx + cdy * cdy + cdz * cdz > reach * reach) continue;
+                if (frustum != null && !frustum.isVisible(new AABB(
+                        Math.min(s.a.x, s.b.x) - 0.1, Math.min(s.a.y, s.b.y) - 0.1, Math.min(s.a.z, s.b.z) - 0.1,
+                        Math.max(s.a.x, s.b.x) + 0.1, Math.max(s.a.y, s.b.y) + 0.1, Math.max(s.a.z, s.b.z) + 0.1))) continue;
+                if (vc == null) vc = buffers.getBuffer(GlowRenderType.GLOW);
                 int pieces = Mth.clamp((int) (len * 3.0), 4, 60);
-                Vec3 axis = s.b.subtract(s.a).normalize();
-                float[] alpha = new float[pieces + 1];
-                Vec3[] pts = new Vec3[pieces + 1];
+                double invLen = len > 1.0E-8 ? 1.0 / len : 0.0;
+                double ax = ddx * invLen, ay = ddy * invLen, az = ddz * invLen;
+                double prevX = 0.0, prevY = 0.0, prevZ = 0.0;
+                float prevA = 0.0f;
                 for (int k = 0; k <= pieces; k++) {
                     double t = k / (double) pieces;
-                    Vec3 p = s.a.add(s.b.subtract(s.a).scale(t));
-                    pts[k] = p;
-                    int packed = LevelRenderer.getLightColor(level, lp.set(Mth.floor(p.x), Mth.floor(p.y), Mth.floor(p.z)));
+                    double px = s.a.x + ddx * t;
+                    double py = s.a.y + ddy * t;
+                    double pz = s.a.z + ddz * t;
+                    int packed = LevelRenderer.getLightColor(level, lp.set(Mth.floor(px), Mth.floor(py), Mth.floor(pz)));
                     float light = Math.max(LightTexture.block(packed) / 15.0f, LightTexture.sky(packed) / 15.0f * skyDarken);
-                    Vec3 view = p.subtract(cam).normalize();
-                    double side = 1.0 - Math.abs(axis.dot(view));
-                    double run = Math.pow(0.5 + 0.5 * Math.sin(time * 0.06 - len * t * 1.3 + w.id()), 14.0);
+                    double vx = px - cam.x, vy = py - cam.y, vz = pz - cam.z;
+                    double vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+                    double side = vLen > 1.0E-8 ? 1.0 - Math.abs((ax * vx + ay * vy + az * vz) / vLen) : 1.0;
+                    double rv = 0.5 + 0.5 * Math.sin(time * 0.06 - len * t * 1.3 + w.id());
+                    double rv2 = rv * rv;
+                    double rv4 = rv2 * rv2;
+                    double rv8 = rv4 * rv4;
+                    double run = rv8 * rv4 * rv2; // rv^14
                     float a = (float) (0.015 + light * light * glint * (0.05 * side + 0.35 * run * side));
-                    Vec3 to = p.subtract(player.getEyePosition(partial));
-                    double d = to.length();
+                    double tx = px - eyePos.x, ty = py - eyePos.y, tz = pz - eyePos.z;
+                    double d = Math.sqrt(tx * tx + ty * ty + tz * tz);
                     if (torch) {
-                        double cos = d < 1.0E-3 ? 1.0 : to.scale(1.0 / d).dot(look);
+                        double cos = d < 1.0E-3 ? 1.0 : (tx * look.x + ty * look.y + tz * look.z) / d;
                         if (d < SEEN && cos > 0.94) {
                             a += (float) (0.8 * glint * (cos - 0.94) / 0.06 * (1.0 - d / SEEN));
                         }
@@ -307,9 +324,10 @@ public final class WebClient {
                     float near = (float) Mth.clamp((SEEN - d) / 2.0, 0.0, 1.0);
                     a *= near * near * (3.0f - 2.0f * near);
                     if (tool) a = Math.max(a, 0.35f);
-                    alpha[k] = Mth.clamp(a, 0.0f, 1.0f);
+                    a = Mth.clamp(a, 0.0f, 1.0f);
+                    if (k > 0) ribbon(vc, m, prevX, prevY, prevZ, px, py, pz, cam.x, cam.y, cam.z, prevA, a);
+                    prevX = px; prevY = py; prevZ = pz; prevA = a;
                 }
-                for (int k = 0; k < pieces; k++) ribbon(vc, m, pts[k], pts[k + 1], cam, alpha[k], alpha[k + 1]);
                 if (placer) {
                     dot(vc, m, s.a, cam);
                     dot(vc, m, s.b, cam);
@@ -318,28 +336,38 @@ public final class WebClient {
         }
         // The thread being stretched.
         if (placer && lastPoint != null && mc.hitResult instanceof BlockHitResult bh && bh.getType() == HitResult.Type.BLOCK) {
+            if (vc == null) vc = buffers.getBuffer(GlowRenderType.GLOW);
             Vec3 to = bh.getLocation();
             int pieces = Mth.clamp((int) (lastPoint.distanceTo(to) * 4.0), 2, 128);
             for (int k = 0; k < pieces; k += 2) {
                 Vec3 p0 = lastPoint.lerp(to, k / (double) pieces);
                 Vec3 p1 = lastPoint.lerp(to, (k + 1) / (double) pieces);
-                ribbon(vc, m, p0, p1, cam, 0.6f, 0.6f);
+                ribbon(vc, m, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, cam.x, cam.y, cam.z, 0.6f, 0.6f);
             }
             dot(vc, m, lastPoint, cam);
         }
-        buffers.endBatch(GlowRenderType.GLOW);
+        if (vc != null) buffers.endBatch(GlowRenderType.GLOW);
         poseStack.popPose();
     }
 
-    private static void ribbon(VertexConsumer vc, Matrix4f m, Vec3 p0, Vec3 p1, Vec3 cam, float a0, float a1) {
+    private static void ribbon(VertexConsumer vc, Matrix4f m, double x0, double y0, double z0, double x1, double y1, double z1,
+                               double camX, double camY, double camZ, float a0, float a1) {
         if (a0 <= 0.004f && a1 <= 0.004f) return;
-        Vec3 side = p1.subtract(p0).cross(p0.subtract(cam));
-        if (side.lengthSqr() < 1.0E-10) return;
-        side = side.normalize().scale(0.008);
-        put(vc, m, p0.add(side), a0);
-        put(vc, m, p0.subtract(side), a0);
-        put(vc, m, p1.subtract(side), a1);
-        put(vc, m, p1.add(side), a1);
+        double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+        double vx = x0 - camX, vy = y0 - camY, vz = z0 - camZ;
+        double sx = dy * vz - dz * vy;
+        double sy = dz * vx - dx * vz;
+        double sz = dx * vy - dy * vx;
+        double len2 = sx * sx + sy * sy + sz * sz;
+        if (len2 < 1.0E-10) return;
+        double scale = 0.008 / Math.sqrt(len2);
+        sx *= scale; sy *= scale; sz *= scale;
+        int ia0 = (int) (255 * Mth.clamp(a0, 0.0f, 1.0f));
+        int ia1 = (int) (255 * Mth.clamp(a1, 0.0f, 1.0f));
+        vc.vertex(m, (float) (x0 + sx), (float) (y0 + sy), (float) (z0 + sz)).color(232, 238, 245, ia0).endVertex();
+        vc.vertex(m, (float) (x0 - sx), (float) (y0 - sy), (float) (z0 - sz)).color(232, 238, 245, ia0).endVertex();
+        vc.vertex(m, (float) (x1 - sx), (float) (y1 - sy), (float) (z1 - sz)).color(232, 238, 245, ia1).endVertex();
+        vc.vertex(m, (float) (x1 + sx), (float) (y1 + sy), (float) (z1 + sz)).color(232, 238, 245, ia1).endVertex();
     }
 
     private static void dot(VertexConsumer vc, Matrix4f m, Vec3 p, Vec3 cam) {

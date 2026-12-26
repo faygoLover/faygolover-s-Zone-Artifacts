@@ -15,6 +15,7 @@ import faygolover.zoneartifacts.network.SyncAnomaliesPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
@@ -41,6 +42,18 @@ import java.util.Set;
 public final class FireflyClient {
 
     private static final double NEAR = 96.0;
+    private static final int DISC_SEGS = 14;
+    private static final double[] DISC_COS = new double[DISC_SEGS + 1];
+    private static final double[] DISC_SIN = new double[DISC_SEGS + 1];
+    private static final double[] PATH_OUT = new double[3];
+
+    static {
+        for (int i = 0; i <= DISC_SEGS; i++) {
+            double a = Math.PI * 2.0 * i / DISC_SEGS;
+            DISC_COS[i] = Math.cos(a);
+            DISC_SIN[i] = Math.sin(a);
+        }
+    }
 
     private static final class Swarm {
         SyncAnomaliesPacket.Entry entry;
@@ -68,15 +81,16 @@ public final class FireflyClient {
     }
 
     /** Where firefly {@code i} is at {@code t} (height over its ground left to the caller). */
-    private static double[] path(Swarm s, int i, AABB zone, double t) {
+    private static void path(Swarm s, int i, AABB zone, double t, double[] out) {
         float seed = s.seeds[i];
         double hx = zone.getXsize() * 0.45;
         double hz = zone.getZsize() * 0.45;
         double sp = 0.006 * Math.max(0.05, s.entry.speed());
-        double x = zone.getCenter().x + hx * (0.6 * Math.sin(t * sp * 1.0 + seed) + 0.4 * Math.sin(t * sp * 2.3 + seed * 1.7));
-        double z = zone.getCenter().z + hz * (0.6 * Math.cos(t * sp * 0.9 + seed * 1.3) + 0.4 * Math.sin(t * sp * 1.9 + seed * 0.5));
-        double y = 0.5 + 0.5 * Math.sin(t * sp * 1.6 + seed * 2.9);
-        return new double[]{x, y, z};
+        double cx = (zone.minX + zone.maxX) * 0.5;
+        double cz = (zone.minZ + zone.maxZ) * 0.5;
+        out[0] = cx + hx * (0.6 * Math.sin(t * sp * 1.0 + seed) + 0.4 * Math.sin(t * sp * 2.3 + seed * 1.7));
+        out[1] = 0.5 + 0.5 * Math.sin(t * sp * 1.6 + seed * 2.9);
+        out[2] = cz + hz * (0.6 * Math.cos(t * sp * 0.9 + seed * 1.3) + 0.4 * Math.sin(t * sp * 1.9 + seed * 0.5));
     }
 
     @SubscribeEvent
@@ -108,8 +122,9 @@ public final class FireflyClient {
                 java.util.Arrays.fill(s.ground, Double.NaN);
             }
             AABB zone = AnomalyGeometry.box(entry);
+            double[] p = PATH_OUT;
             for (int i = 0; i < n; i++) {
-                double[] p = path(s, i, zone, now);
+                path(s, i, zone, now, p);
                 Double g = Razlom.groundY(level, p[0], p[2], zone.maxY, zone.minY - 4.0);
                 double ground = g != null ? g : zone.minY;
                 s.prevGround[i] = Double.isNaN(s.ground[i]) ? ground : s.ground[i];
@@ -128,20 +143,29 @@ public final class FireflyClient {
         float partial = event.getPartialTick();
         double t = mc.level.getGameTime() + partial;
         Vec3 cam = event.getCamera().getPosition();
-        PoseStack poseStack = event.getPoseStack();
-        poseStack.pushPose();
-        poseStack.translate(-cam.x, -cam.y, -cam.z);
-        Matrix4f m = poseStack.last().pose();
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        VertexConsumer vc = buffers.getBuffer(GlowRenderType.GLOW);
+        Frustum frustum = event.getFrustum();
+        PoseStack poseStack = null;
+        Matrix4f m = null;
+        MultiBufferSource.BufferSource buffers = null;
+        VertexConsumer vc = null;
+        double[] p = PATH_OUT;
         for (Swarm s : SWARMS.values()) {
             if (s.entry != null && !s.entry.visible()) continue;
             if (s.entry == null || s.ground.length != s.seeds.length) continue;
             AABB zone = AnomalyGeometry.box(s.entry);
             double h = height(s.entry);
+            if (frustum != null && !frustum.isVisible(zone.inflate(2.0, h + 2.0, 2.0).expandTowards(0.0, -4.0, 0.0))) continue;
+            if (vc == null) {
+                poseStack = event.getPoseStack();
+                poseStack.pushPose();
+                poseStack.translate(-cam.x, -cam.y, -cam.z);
+                m = poseStack.last().pose();
+                buffers = mc.renderBuffers().bufferSource();
+                vc = buffers.getBuffer(GlowRenderType.GLOW);
+            }
             for (int i = 0; i < s.seeds.length; i++) {
                 if (Double.isNaN(s.ground[i])) continue;
-                double[] p = path(s, i, zone, t);
+                path(s, i, zone, t, p);
                 double ground = Mth.lerp(partial, s.prevGround[i], s.ground[i]);
                 double above = 0.25 + Math.max(0.0, h - 0.25) * p[1];
                 Vec3 at = new Vec3(p[0], ground + above, p[2]);
@@ -154,23 +178,24 @@ public final class FireflyClient {
                 faygolover.zoneartifacts.client.render.Halo.add(at, 1.5, 0.65f, 1.0f, 0.3f, 0.3f * blink);
                 // Its glow on the ground below.
                 float onGround = (float) Math.max(0.0, 1.0 - above / (h + 1.0));
-                disc(vc, m, new Vec3(at.x, ground + 0.02, at.z), 1.6, (int) (60 * blink * onGround));
+                disc(vc, m, p[0], ground + 0.02, p[2], 1.6, (int) (60 * blink * onGround));
             }
         }
-        buffers.endBatch(GlowRenderType.GLOW);
-        poseStack.popPose();
+        if (vc != null) {
+            buffers.endBatch(GlowRenderType.GLOW);
+            poseStack.popPose();
+        }
     }
 
-    private static void disc(VertexConsumer vc, Matrix4f m, Vec3 c, double r, int alpha) {
+    private static void disc(VertexConsumer vc, Matrix4f m, double cx, double cy, double cz, double r, int alpha) {
         if (alpha <= 1) return;
-        int n = 14;
-        for (int i = 0; i < n; i++) {
-            double a0 = Math.PI * 2.0 * i / n;
-            double a1 = Math.PI * 2.0 * (i + 1) / n;
-            vc.vertex(m, (float) c.x, (float) c.y, (float) c.z).color(170, 255, 90, alpha).endVertex();
-            vc.vertex(m, (float) (c.x + Math.cos(a0) * r), (float) c.y, (float) (c.z + Math.sin(a0) * r)).color(170, 255, 90, 0).endVertex();
-            vc.vertex(m, (float) (c.x + Math.cos(a1) * r), (float) c.y, (float) (c.z + Math.sin(a1) * r)).color(170, 255, 90, 0).endVertex();
-            vc.vertex(m, (float) c.x, (float) c.y, (float) c.z).color(170, 255, 90, alpha).endVertex();
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        for (int i = 0; i < DISC_SEGS; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            vc.vertex(m, fcx, fcy, fcz).color(170, 255, 90, alpha).endVertex();
+            vc.vertex(m, (float) (cx + DISC_COS[i] * r), fcy, (float) (cz + DISC_SIN[i] * r)).color(170, 255, 90, 0).endVertex();
+            vc.vertex(m, (float) (cx + DISC_COS[i1] * r), fcy, (float) (cz + DISC_SIN[i1] * r)).color(170, 255, 90, 0).endVertex();
+            vc.vertex(m, (float) (cx + DISC_COS[i2] * r), fcy, (float) (cz + DISC_SIN[i2] * r)).color(170, 255, 90, 0).endVertex();
         }
     }
 }

@@ -1,10 +1,10 @@
 # faygolover's Zone Artifacts — указатель кода
 
-Создано `python _family/tools/mapgen.py`, версия мода 0.1.41.5.
+Создано `python _family/tools/mapgen.py`, версия мода 0.1.41.6.
 **Руками не править**: пересоздаётся скриптом. Смысл, потоки работы и рецепты — в `docs/MAP.md`.
 Разбор по шаблонам, без компиляции: необычно оформленная регистрация может отсутствовать в списках.
 
-Всего: 210 файлов, 29204 строк Java.
+Всего: 210 файлов, 30057 строк Java.
 
 ## 1. Пакеты
 
@@ -14,35 +14,35 @@
 | `faygolover.zoneartifacts.anomaly` | 43 | 6083 |
 | `faygolover.zoneartifacts.block` | 5 | 758 |
 | `faygolover.zoneartifacts.client` | 12 | 1501 |
-| `faygolover.zoneartifacts.client.amoeba` | 1 | 332 |
-| `faygolover.zoneartifacts.client.bubbles` | 3 | 291 |
-| `faygolover.zoneartifacts.client.chem` | 4 | 694 |
-| `faygolover.zoneartifacts.client.distortion` | 2 | 579 |
+| `faygolover.zoneartifacts.client.amoeba` | 1 | 384 |
+| `faygolover.zoneartifacts.client.bubbles` | 3 | 290 |
+| `faygolover.zoneartifacts.client.chem` | 4 | 810 |
+| `faygolover.zoneartifacts.client.distortion` | 2 | 672 |
 | `faygolover.zoneartifacts.client.dymka` | 1 | 179 |
-| `faygolover.zoneartifacts.client.ezhik` | 1 | 202 |
+| `faygolover.zoneartifacts.client.ezhik` | 1 | 287 |
 | `faygolover.zoneartifacts.client.fantom` | 1 | 134 |
-| `faygolover.zoneartifacts.client.firefly` | 1 | 177 |
+| `faygolover.zoneartifacts.client.firefly` | 1 | 202 |
 | `faygolover.zoneartifacts.client.fog` | 1 | 186 |
 | `faygolover.zoneartifacts.client.fx` | 4 | 761 |
 | `faygolover.zoneartifacts.client.gear` | 1 | 45 |
 | `faygolover.zoneartifacts.client.gravi` | 2 | 186 |
-| `faygolover.zoneartifacts.client.gravity` | 7 | 1639 |
-| `faygolover.zoneartifacts.client.kamerton` | 1 | 256 |
+| `faygolover.zoneartifacts.client.gravity` | 7 | 1732 |
+| `faygolover.zoneartifacts.client.kamerton` | 1 | 298 |
 | `faygolover.zoneartifacts.client.khlopushka` | 1 | 202 |
-| `faygolover.zoneartifacts.client.kisel` | 2 | 479 |
+| `faygolover.zoneartifacts.client.kisel` | 2 | 585 |
 | `faygolover.zoneartifacts.client.lift` | 1 | 205 |
 | `faygolover.zoneartifacts.client.pda` | 2 | 396 |
-| `faygolover.zoneartifacts.client.poppy` | 2 | 503 |
+| `faygolover.zoneartifacts.client.poppy` | 2 | 572 |
 | `faygolover.zoneartifacts.client.psi` | 1 | 246 |
 | `faygolover.zoneartifacts.client.pukh` | 3 | 363 |
 | `faygolover.zoneartifacts.client.razlom` | 4 | 878 |
-| `faygolover.zoneartifacts.client.render` | 7 | 804 |
-| `faygolover.zoneartifacts.client.rust` | 2 | 538 |
+| `faygolover.zoneartifacts.client.render` | 7 | 823 |
+| `faygolover.zoneartifacts.client.rust` | 2 | 542 |
 | `faygolover.zoneartifacts.client.sumrak` | 1 | 241 |
-| `faygolover.zoneartifacts.client.swamp` | 1 | 275 |
-| `faygolover.zoneartifacts.client.tesla` | 12 | 1821 |
-| `faygolover.zoneartifacts.client.thermal` | 5 | 788 |
-| `faygolover.zoneartifacts.client.web` | 1 | 360 |
+| `faygolover.zoneartifacts.client.swamp` | 1 | 298 |
+| `faygolover.zoneartifacts.client.tesla` | 12 | 1907 |
+| `faygolover.zoneartifacts.client.thermal` | 5 | 801 |
+| `faygolover.zoneartifacts.client.web` | 1 | 388 |
 | `faygolover.zoneartifacts.compat` | 2 | 89 |
 | `faygolover.zoneartifacts.config` | 2 | 775 |
 | `faygolover.zoneartifacts.gear` | 4 | 532 |
@@ -125,34 +125,34 @@
 - `ZoneLoopSound`, 73 — An anomaly's standing loop whose volume follows volume (smoothly) and which stops once alive says the anomaly is gone or out of range.
 
 ### `faygolover.zoneartifacts.client.amoeba`
-- `AmoebaClient`, 332 — The Amoeba's look: a translucent jelly (plain alpha blending, lit by the world) — a flat, slowly rippling puddle at rest; when it wakes it draws together into a quivering dome, rounds into a ball, lifts off and floats up swelling,…
+- `AmoebaClient`, 384 — The Amoeba's look: a translucent jelly (plain alpha blending, lit by the world) — a flat, slowly rippling puddle at rest; when it wakes it draws together into a quivering dome, rounds into a ball, lifts off and floats up swelling,…
 
 ### `faygolover.zoneartifacts.client.bubbles`
 - `BubbleClient`, 66 — Soap bubbles' extras: the shimmer of the air round each bubble, and a burst's flash, rippling shock and spray of film.
-- `BubbleRenderer`, 171 — A soap bubble: a wobbling ball of film, nearly clear in the middle and dense towards its outline, its thin-film colours shifting with the angle, lit by the world like the Amoeba's jelly; a bright little highlight up to one side.
+- `BubbleRenderer`, 170 — A soap bubble: a wobbling ball of film, nearly clear in the middle and dense towards its outline, its thin-film colours shifting with the angle, lit by the world like the Amoeba's jelly; a bright little highlight up to one side.
 - `FilmRenderType`, 54 — A soap film: position + colour, ordinary alpha blending (like the Amoeba's jelly), both sides, depth tested but not written — the far side of the bubble shows through the near one, and the bubble never hides what's drawn after it.
 
 ### `faygolover.zoneartifacts.client.chem`
 - `ChemClient`, 225 — The Chemical Comet's look (Gas): the body — a clot of yellow-green gas: a dense, darker middle with several puffs rolling over each other around it, turning slowly; the trail — wisps left behind, sinking (the gas is heavy), now an…
 - `ChemCometRenderer`, 32 — The Chemical Comet draws nothing itself: its gas body is handed to Gas by ChemClient.
 - `ChemDropParticle`, 66 — A heavy drop of the Chemical Comet's gas: falls, and where it lands leaves a small pale stain.
-- `Gas`, 371 — Gas: soft, ragged, non-glowing puffs (plain alpha blending, lit by the world's light, so they look like heavy vapour rather than light).
+- `Gas`, 487 — Gas: soft, ragged, non-glowing puffs (plain alpha blending, lit by the world's light, so they look like heavy vapour rather than light).
 
 ### `faygolover.zoneartifacts.client.distortion`
-- `Distortion`, 474 — Air distortion without shaders of our own: once a frame (only while some patch is in view) the frame drawn so far is copied into a texture, and each patch is drawn as a mesh showing that copy — every point of it shows the picture …
+- `Distortion`, 567 — Air distortion without shaders of our own: once a frame (only while some patch is in view) the frame drawn so far is copied into a texture, and each patch is drawn as a mesh showing that copy — every point of it shows the picture …
 - `DistortionSources`, 105 — Where the air is bent (Distortion): gravitational anomalies — VoronkaLens; Zharka — heat shimmer rising through the zone, stronger when it flares; Iney — a faint, slow shimmer of cold air; Razlom — heat shimmer over its flame (not…
 
 ### `faygolover.zoneartifacts.client.dymka`
 - `DymkaClient`, 179 — The Haze: from outside a grey mist hanging in the zone; inside, the fog closes in to a few blocks (ScreenFx) a second after one walks in, sounds come muffled and a little lower (SoundFx), and now and then something is heard far of…
 
 ### `faygolover.zoneartifacts.client.ezhik`
-- `EzhikRenderer`, 202 — The Hedgehog: an urchin buried in the host block — every spike runs out of one centre under the face, all alike, and only the part that pierces the face is seen: long in the middle, the rim ones mere stubs.
+- `EzhikRenderer`, 287 — The Hedgehog: an urchin buried in the host block — every spike runs out of one centre under the face, all alike, and only the part that pierces the face is seen: long in the middle, the rim ones mere stubs.
 
 ### `faygolover.zoneartifacts.client.fantom`
 - `FantomClient`, 134 — Phantom light: pale blue-white lights, each drawn out upright a little, set tightly in five close upright lines (the two outer ones shorter), the row across the way the GM faced when placing it, standing on the anomaly's block.
 
 ### `faygolover.zoneartifacts.client.firefly`
-- `FireflyClient`, 177 — The Firefly: small lights wandering about their zone on slow, looping paths, never higher than the targeting tuner above the ground, now and then dimming; each lays a faint glow on the ground under it.
+- `FireflyClient`, 202 — The Firefly: small lights wandering about their zone on slow, looping paths, never higher than the targeting tuner above the ground, now and then dimming; each lays a faint glow on the ground under it.
 
 ### `faygolover.zoneartifacts.client.fog`
 - `AcidFogClient`, 186 — Acid Fog's look and sound: a low, dense, greenish haze made of many slow Gas puffs that keeps itself topped up over the ground of the zone (faintly glowing, so it shows at night, and fading by day), a quiet hissing loop, and the j…
@@ -175,19 +175,19 @@
 - `GoreClient`, 227 — Gore for Voronka and Karusel kills: the body vanishes at once (instead of the vanilla death tilt), drops of blood fly off, and blotches of blood are left on the blocks around, fading after a minute or so.
 - `GravityClientHandler`, 713 — Client side of the gravitational anomalies: your own player's movement (the client owns it, so the pull, the whirl and the cushion are applied here, with the same physics the server uses for mobs — Gravity); throws, damage and sho…
 - `GravityLoopSound`, 52 — A gravitational anomaly's idle loop (Voronka's hum).
-- `GravityRenderer`, 388 — The gravitational anomalies' look (no shaders — the "distortion" is faked): debris — tiny spinning blocks, drawn with the real block models; Plesh — a flattened, dusty patch on the ground; while pulling, rings of pressure closing …
+- `GravityRenderer`, 481 — The gravitational anomalies' look (no shaders — the "distortion" is faked): debris — tiny spinning blocks, drawn with the real block models; Plesh — a flattened, dusty patch on the ground; while pulling, rings of pressure closing …
 - `KaruselIdleSound`, 58 — Karusel's idle: a very quiet, slowly swelling rustle of wind.
 - `VoronkaLens`, 137 — The gravitational anomalies' air distortion (drawn by Distortion): Voronka — a gravitational lens: at rest a plainly visible pinch, the air inside boiling, its edge — a band of stronger refraction — running in waves and breathing;…
 
 ### `faygolover.zoneartifacts.client.kamerton`
-- `KamertonClient`, 256 — Kamerton's look: a lumpy cloud of thin glass needles, each pointing its own way — pale, translucent, glinting as the eye moves (brightest seen side-on), twinkling here and there.
+- `KamertonClient`, 298 — Kamerton's look: a lumpy cloud of thin glass needles, each pointing its own way — pale, translucent, glinting as the eye moves (brightest seen side-on), twinkling here and there.
 
 ### `faygolover.zoneartifacts.client.khlopushka`
 - `KhlopushkaClient`, 202 — Khlopushka's look: the clot — a small white-hot spark growing into a trembling ball of light, spitting sparks faster and faster — and its blast: a flash of light swelling out, sparks, smoke, a ripple through the air.
 
 ### `faygolover.zoneartifacts.client.kisel`
 - `KiselBubbleParticle`, 70 — A glowing green bubble in Kisel: swells on the surface, drifts a little and bursts.
-- `KiselClient`, 409 — Kisel's look and sound: a puddle of thick, dark green liquid.
+- `KiselClient`, 515 — Kisel's look and sound: a puddle of thick, dark green liquid.
 
 ### `faygolover.zoneartifacts.client.lift`
 - `LiftClient`, 205 — Client side of the Lift: your own player floating in it (Lift; jump to rise, sneak to sink, let go to drift back to the hover height), and its barely-there look — a few specks of dust drifting up from the ground and the faintest s…
@@ -197,7 +197,7 @@
 - `PdaScreen`, 239 — The KPK window for one anomaly: a slider per setting (with − / + for exact steps; the standard value in its tooltip), the four switches, moving it a block at a time, and Apply / Defaults / Done / Cancel.
 
 ### `faygolover.zoneartifacts.client.poppy`
-- `PoppyClient`, 428 — The poppy field on the client: thick poppies over the ground of the field (drawn, not placed), swaying; swarms of petals drifting over it with trails of petals behind them; its own player's micro-sleeps (from the server, PoppyEngi…
+- `PoppyClient`, 497 — The poppy field on the client: thick poppies over the ground of the field (drawn, not placed), swaying; swarms of petals drifting over it with trails of petals behind them; its own player's micro-sleeps (from the server, PoppyEngi…
 - `PoppyPetalParticle`, 75 — A poppy petal: drifts, flutters and turns over as it sinks, and fades before it lands.
 
 ### `faygolover.zoneartifacts.client.psi`
@@ -215,30 +215,30 @@
 - `RazlomRenderer`, 316 — Draws every Razlom in range (the Cold Razlom in soul-fire colours, see Palette): cracks — dark jagged bands lying on the ground (plain alpha blending, so they really darken the blocks), each with a thin glowing seam of fire along …
 
 ### `faygolover.zoneartifacts.client.render`
-- `Halo`, 145 — The glow of the air round the fireballs — the Comets, the Tesla: a wide, soft halo (a gaussian per pixel) breathing with the ball, faint enough that the ball stays a dense ball of fire and doesn't turn into a glowing dot.
-- `ScreenFog`, 71 — The Haze's and the Dusk's fog with a shader pack on.
-- `Smoke`, 144 — The Dusk and the Haze as smoke with depth (volumetric; HIGH quality and up, finer at ULTRA) in place of their flat puffs: each zone's box, ray-marched per pixel in the smoke shader — the Dusk a near-solid black mass with torn, cur…
+- `Halo`, 152 — The glow of the air round the fireballs — the Comets, the Tesla: a wide, soft halo (a gaussian per pixel) breathing with the ball, faint enough that the ball stays a dense ball of fire and doesn't turn into a glowing dot.
+- `ScreenFog`, 72 — The Haze's and the Dusk's fog with a shader pack on.
+- `Smoke`, 148 — The Dusk and the Haze as smoke with depth (volumetric; HIGH quality and up, finer at ULTRA) in place of their flat puffs: each zone's box, ray-marched per pixel in the smoke shader — the Dusk a near-solid black mass with torn, cur…
 - `ZaLatePass`, 111 — The anomalies on FL Render's shared passes.
 - `ZaLights`, 67 — The light burning and glowing anomalies cast on the world round them — the Comets, the Tesla, the Kisel's puddles, the Zharka at work, the fireflies and the phantoms — handed to FL Render's WorldLight, which draws it (for the pict…
-- `ZaShaders`, 236 — The anomalies' own two shaders — vanilla's position_color and lightning, but both sink into the world's fog (the Haze closing in, the far plane): #soft() for alpha-blended shapes (they fade to the fog colour), #glow() for additive…
+- `ZaShaders`, 243 — The anomalies' own two shaders — vanilla's position_color and lightning, but both sink into the world's fog (the Haze closing in, the far plane): #soft() for alpha-blended shapes (they fade to the fog colour), #glow() for additive…
 - `ZaTechniques`, 30 — The anomalies' graphics techniques in FL Render's settings tab (names in our lang: flrender.technique.fl_zone_arts.
 
 ### `faygolover.zoneartifacts.client.rust`
 - `MossRenderType`, 45 — Rust's moss layers: drawn like cutout blocks (the block shader — world light from the lightmap, the face's shade baked into the colour, no per-camera lighting), with the layer's own texture and both sides.
-- `RustClient`, 493 — Rust's look: every open face of the blocks in the zone is overgrown with rusty moss — a mat with bald patches and two thin layers of fuzz over it (tiled textures, lit by the world) — rusty dust kicked up by anyone walking in it, a…
+- `RustClient`, 497 — Rust's look: every open face of the blocks in the zone is overgrown with rusty moss — a mat with bald patches and two thin layers of fuzz over it (tiled textures, lit by the world) — rusty dust kicked up by anyone walking in it, a…
 
 ### `faygolover.zoneartifacts.client.sumrak`
 - `SumrakClient`, 241 — The Dusk: a solid mass of churning darkness (black Gas puffs overlapping into one, those at its edges curling out and back like smoke).
 
 ### `faygolover.zoneartifacts.client.swamp`
-- `SwampClient`, 275 — The swamp on the client: the own player's sinking (SwampPhysics, players move themselves), the dark when one's head goes under (see #darkness), slow rings running over the surface from whatever moves on it or falls onto it, the su…
+- `SwampClient`, 298 — The swamp on the client: the own player's sinking (SwampPhysics, players move themselves), the dark when one's head goes under (see #darkness), slow rings running over the surface from whatever moves on it or falls onto it, the su…
 
 ### `faygolover.zoneartifacts.client.tesla`
 - `CometEffectRenderer`, 209 — The Comet's explosion (the Comet itself is already gone): a flash, a fireball swelling to the blast radius and fading from yellow to dark red, tongues of flame shooting out (away from the wall it hit, stopping at blocks) and a spr…
 - `CometLateRender`, 23 — Draws the Comets after the entities and the clouds (see CometRenderer#render).
-- `CometRenderer`, 414 — The Comet: a blazing point at the center that slowly shifts between orange and yellow, wrapped in a halo (the Cold Comet: the same in soul-fire blue and cyan), with prominences — arches of flame that rise off the surface and sink …
-- `FireDraw`, 93 — Fire geometry for the Comet and the Razlom, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled) like LightningDraw, but with a width and a colour per point, so tongues of flame can taper and shade from a ho…
-- `LightningDraw`, 131 — Lightning geometry for the Tesla, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled).
+- `CometRenderer`, 451 — The Comet: a blazing point at the center that slowly shifts between orange and yellow, wrapped in a halo (the Cold Comet: the same in soul-fire blue and cyan), with prominences — arches of flame that rise off the surface and sink …
+- `FireDraw`, 111 — Fire geometry for the Comet and the Razlom, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled) like LightningDraw, but with a width and a colour per point, so tongues of flame can taper and shade from a ho…
+- `LightningDraw`, 162 — Lightning geometry for the Tesla, drawn into a GlowRenderType.ARC buffer (additive, unlit, back faces culled).
 - `TeslaClientCache`, 53 — Client-side copy of the Tesla routes in the current dimension.
 - `TeslaClientHandler`, 153 — Client-side Tesla behaviour: starting each visible Tesla's idle loop, and turning left-clicks on waypoints into TeslaWaypointClickPackets.
 - `TeslaClientSetup`, 34 — Mod-bus client setup: every entity type needs a renderer registered, or the client crashes the moment one is sent to it.
@@ -248,14 +248,14 @@
 - `TeslaRouteRenderer`, 249 — While the Tesla placer (or, within a smaller radius, a tuner) is in hand: every route around the player as small waypoint cubes joined by route lines — yellow while still being built, cyan once completed (a completed route also ge…
 
 ### `faygolover.zoneartifacts.client.thermal`
-- `IneyFrostRenderer`, 158 — Iney's frost: small glowing six-pointed crystals lying flat on the block faces inside the zone.
+- `IneyFrostRenderer`, 171 — Iney's frost: small glowing six-pointed crystals lying flat on the block faces inside the zone.
 - `ThermalClientHandler`, 380 — Client side of Zharka and Iney: the activity ramp (0..1, up in 0.2 s, down in 3 s, driven by the synced active flag), the cached block faces inside each zone, particles and sounds.
 - `ThermalClientSetup`, 32 — Hooks the thermal particles' look (ThermalParticle) to their registered types.
 - `ThermalLoopSound`, 53 — A thermal anomaly's standing loop (Zharka's fire hum, Iney's ice loop).
 - `ThermalParticle`, 165 — The thermal anomalies' slow, long-lived particles.
 
 ### `faygolover.zoneartifacts.client.web`
-- `WebClient`, 360 — The Web on the client: threads almost invisible in the dark that catch the light — a faint sheen where there's light enough, sparks of glint running along them, and a bright gleam where a light held in someone's hand points at the…
+- `WebClient`, 388 — The Web on the client: threads almost invisible in the dark that catch the light — a faint sheen where there's light enough, sparks of glint running along them, and a bright gleam where a light held in someone's hand points at the…
 
 ### `faygolover.zoneartifacts.compat`
 - `CoreLight`, 27 — RP Core (optional): the family-wide answer to "does this entity carry a switched-on light".

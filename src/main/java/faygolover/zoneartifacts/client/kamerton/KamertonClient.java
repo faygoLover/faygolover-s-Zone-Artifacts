@@ -22,8 +22,8 @@ import faygolover.zoneartifacts.network.SyncAnomaliesPacket;
 import faygolover.zoneartifacts.registry.ModSounds;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
@@ -57,6 +57,10 @@ public final class KamertonClient {
     private static final double NEAR = 64.0;
     private static final int MAX_NEEDLES = 1500;
     private static final int NEEDLE = 8;
+
+    /** Flat scratch buffer for drawn needles: bx, by, bz, tx, ty, tz, seed, lit (8 floats per needle). */
+    private static float[] drawnBuf = new float[256 * 8];
+    private static final List<Ball> VISIBLE = new ArrayList<>();
 
     private static final class Ball {
         SyncAnomaliesPacket.Entry entry;
@@ -167,6 +171,16 @@ public final class KamertonClient {
         float partial = event.getPartialTick();
         float time = (mc.level.getGameTime() % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
+        List<Ball> visible = VISIBLE;
+        visible.clear();
+        for (Ball b : BALLS.values()) {
+            if (b.entry == null || !b.entry.visible()) continue;
+            if (frustum != null && !frustum.isVisible(AnomalyGeometry.box(b.entry).inflate(2.0))) continue;
+            visible.add(b);
+        }
+        if (visible.isEmpty()) return;
+
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
@@ -182,37 +196,53 @@ public final class KamertonClient {
         RenderSystem.depthMask(false);
         BufferBuilder glass = Tesselator.getInstance().getBuilder();
         glass.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        List<Vec3[]> drawn = new ArrayList<>();
-        for (Ball b : BALLS.values()) {
-            if (b.entry != null && !b.entry.visible()) continue;
-            if (b.entry == null) continue;
-            Vec3 c = AnomalyGeometry.box(b.entry).getCenter();
+        double camX = cam.x, camY = cam.y, camZ = cam.z;
+        int drawnCount = 0;
+        for (Ball b : visible) {
+            AABB zone = AnomalyGeometry.box(b.entry);
+            double cx = (zone.minX + zone.maxX) * 0.5;
+            double cy = (zone.minY + zone.maxY) * 0.5;
+            double cz = (zone.minZ + zone.maxZ) * 0.5;
             // Glass shows by the light that falls on it (at night only a torch makes it out).
-            float lit = faygolover.zoneartifacts.client.ZoneLight.at(mc.level, c, partial);
+            float lit = faygolover.zoneartifacts.client.ZoneLight.at(mc.level, new Vec3(cx, cy, cz), partial);
+            int gr = (int) (205 * lit), gg = (int) (232 * lit), gb = (int) (245 * lit);
             float[] a = b.needles;
+            int need = drawnCount + (a.length / NEEDLE);
+            if (drawnBuf.length < need * 8) drawnBuf = java.util.Arrays.copyOf(drawnBuf, Math.max(need * 8, drawnBuf.length * 2));
+            List<AABB> bodies = b.bodies;
             for (int i = 0; i + NEEDLE - 1 < a.length; i += NEEDLE) {
-                Vec3 mid0 = c.add(a[i], a[i + 1], a[i + 2]);
-                Vec3 half = new Vec3(a[i + 3], a[i + 4], a[i + 5]).scale(a[i + 6] * 0.5);
-                Vec3 base = mid0.subtract(half);
-                Vec3 tip = mid0.add(half);
+                double mx = cx + a[i], my = cy + a[i + 1], mz = cz + a[i + 2];
+                double halfLen = a[i + 6] * 0.5;
+                double hx = a[i + 3] * halfLen, hy = a[i + 4] * halfLen, hz = a[i + 5] * halfLen;
+                double bx = mx - hx, by = my - hy, bz = mz - hz;
+                double tx = mx + hx, ty = my + hy, tz = mz + hz;
                 // Leaning aside round anyone among them.
-                for (AABB body : b.bodies) {
-                    Vec3 mid = base.add(tip).scale(0.5);
-                    Vec3 bc = body.getCenter();
-                    Vec3 away = mid.subtract(bc);
+                for (int bi = 0; bi < bodies.size(); bi++) {
+                    AABB body = bodies.get(bi);
+                    double midX = (bx + tx) * 0.5, midY = (by + ty) * 0.5, midZ = (bz + tz) * 0.5;
+                    double bcx = (body.minX + body.maxX) * 0.5;
+                    double bcy = (body.minY + body.maxY) * 0.5;
+                    double bcz = (body.minZ + body.maxZ) * 0.5;
+                    double ax = midX - bcx, az = midZ - bcz;
                     double reach = Math.max(body.getXsize(), body.getZsize()) * 0.5 + 0.5;
-                    double dy = Math.max(0.0, Math.abs(mid.y - bc.y) - body.getYsize() * 0.5);
-                    double dh = Math.sqrt(away.x * away.x + away.z * away.z);
-                    if (dh < reach && dy < 0.4) {
-                        Vec3 push = new Vec3(away.x, 0.0, away.z).normalize().scale((reach - dh) * 0.8);
-                        base = base.add(push.scale(0.4));
-                        tip = tip.add(push);
+                    double dy = Math.max(0.0, Math.abs(midY - bcy) - body.getYsize() * 0.5);
+                    double dh = Math.sqrt(ax * ax + az * az);
+                    if (dh < reach && dy < 0.4 && dh > 1.0E-8) {
+                        double scale = (reach - dh) * 0.8 / dh;
+                        double px = ax * scale, pz = az * scale;
+                        bx += px * 0.4; bz += pz * 0.4;
+                        tx += px; tz += pz;
                     }
                 }
-                drawn.add(new Vec3[]{base, tip, new Vec3(a[i + 7], lit, 0)});
-                shard(glass, m, base, tip, cam, (int) (205 * lit), (int) (232 * lit), (int) (245 * lit), 70);
+                int o = drawnCount * 8;
+                drawnBuf[o] = (float) bx; drawnBuf[o + 1] = (float) by; drawnBuf[o + 2] = (float) bz;
+                drawnBuf[o + 3] = (float) tx; drawnBuf[o + 4] = (float) ty; drawnBuf[o + 5] = (float) tz;
+                drawnBuf[o + 6] = a[i + 7]; drawnBuf[o + 7] = lit;
+                drawnCount++;
+                shard(glass, m, bx, by, bz, tx, ty, tz, camX, camY, camZ, gr, gg, gb, 70);
             }
         }
+        visible.clear();
         BufferUploader.drawWithShader(glass.end());
         RenderSystem.depthMask(true);
         RenderSystem.enableCull();
@@ -221,35 +251,47 @@ public final class KamertonClient {
         // The glints (additive).
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         VertexConsumer glow = buffers.getBuffer(GlowRenderType.GLOW);
-        for (Vec3[] n : drawn) {
-            Vec3 base = n[0];
-            Vec3 tip = n[1];
-            float seed = (float) n[2].x;
-            Vec3 axis = tip.subtract(base).normalize();
-            Vec3 view = base.subtract(cam).normalize();
-            double side = 1.0 - Math.abs(axis.dot(view));
-            float twinkle = (float) Math.pow(Math.max(0.0, Math.sin(time * 0.05 + seed)), 12.0);
-            int alpha = (int) (255 * n[2].y * Mth.clamp(0.06 + 0.3 * Math.pow(side, 6.0) + 0.6 * twinkle, 0.0, 1.0));
-            if (alpha > 4) shard(glow, m, base, tip, cam, 230, 245, 255, alpha);
+        for (int i = 0; i < drawnCount; i++) {
+            int o = i * 8;
+            double bx = drawnBuf[o], by = drawnBuf[o + 1], bz = drawnBuf[o + 2];
+            double tx = drawnBuf[o + 3], ty = drawnBuf[o + 4], tz = drawnBuf[o + 5];
+            float seed = drawnBuf[o + 6];
+            float lit = drawnBuf[o + 7];
+            double ax = tx - bx, ay = ty - by, az = tz - bz;
+            double aLen = Math.sqrt(ax * ax + ay * ay + az * az);
+            double vx = bx - camX, vy = by - camY, vz = bz - camZ;
+            double vLen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+            double side = (aLen > 1.0E-8 && vLen > 1.0E-8) ? 1.0 - Math.abs((ax * vx + ay * vy + az * vz) / (aLen * vLen)) : 1.0;
+            double side2 = side * side;
+            double side6 = side2 * side2 * side2;
+            double tw = Math.max(0.0, Math.sin(time * 0.05 + seed));
+            double tw2 = tw * tw;
+            double tw4 = tw2 * tw2;
+            double twinkle = tw4 * tw4 * tw4; // tw^12
+            int alpha = (int) (255 * lit * Mth.clamp(0.06 + 0.3 * side6 + 0.6 * twinkle, 0.0, 1.0));
+            if (alpha > 4) shard(glow, m, bx, by, bz, tx, ty, tz, camX, camY, camZ, 230, 245, 255, alpha);
         }
         buffers.endBatch(GlowRenderType.GLOW);
         poseStack.popPose();
     }
 
     /** A thin tapering shard from base to tip, facing the camera. */
-    private static void shard(VertexConsumer vc, Matrix4f m, Vec3 base, Vec3 tip, Vec3 cam, int r, int g, int bl, int a) {
-        Vec3 axis = tip.subtract(base);
-        Vec3 toCam = cam.subtract(base);
-        Vec3 side = axis.cross(toCam);
-        if (side.lengthSqr() < 1.0E-8) return;
-        side = side.normalize().scale(0.018);
-        put(vc, m, base.add(side), r, g, bl, a);
-        put(vc, m, base.subtract(side), r, g, bl, a);
-        put(vc, m, tip, r, g, bl, a);
-        put(vc, m, tip, r, g, bl, a);
-    }
-
-    private static void put(VertexConsumer vc, Matrix4f m, Vec3 p, int r, int g, int b, int a) {
-        vc.vertex(m, (float) p.x, (float) p.y, (float) p.z).color(r, g, b, Mth.clamp(a, 0, 255)).endVertex();
+    private static void shard(VertexConsumer vc, Matrix4f m, double bx, double by, double bz, double tx, double ty, double tz,
+                              double camX, double camY, double camZ, int r, int g, int bl, int a) {
+        double ax = tx - bx, ay = ty - by, az = tz - bz;
+        double vx = camX - bx, vy = camY - by, vz = camZ - bz;
+        double sx = ay * vz - az * vy;
+        double sy = az * vx - ax * vz;
+        double sz = ax * vy - ay * vx;
+        double len2 = sx * sx + sy * sy + sz * sz;
+        if (len2 < 1.0E-8) return;
+        double scale = 0.018 / Math.sqrt(len2);
+        sx *= scale; sy *= scale; sz *= scale;
+        int ca = Mth.clamp(a, 0, 255);
+        float ftx = (float) tx, fty = (float) ty, ftz = (float) tz;
+        vc.vertex(m, (float) (bx + sx), (float) (by + sy), (float) (bz + sz)).color(r, g, bl, ca).endVertex();
+        vc.vertex(m, (float) (bx - sx), (float) (by - sy), (float) (bz - sz)).color(r, g, bl, ca).endVertex();
+        vc.vertex(m, ftx, fty, ftz).color(r, g, bl, ca).endVertex();
+        vc.vertex(m, ftx, fty, ftz).color(r, g, bl, ca).endVertex();
     }
 }

@@ -74,6 +74,24 @@ public class CometRenderer extends EntityRenderer<CometEntity> {
     private static final int MIN_FLARE_LIFE = 6;
     private static final int MAX_FLARE_LIFE = 11;
 
+    private static final int CORE_SLICES = 20;
+    private static final double[] CORE_COS = new double[CORE_SLICES + 1];
+    private static final double[] CORE_SIN = new double[CORE_SLICES + 1];
+    private static final double[] CORE_SX = new double[CORE_SLICES + 1];
+    private static final double[] CORE_SY = new double[CORE_SLICES + 1];
+    private static final double[] CORE_SZ = new double[CORE_SLICES + 1];
+    private static final double[] CORE_OX = new double[CORE_SLICES + 1];
+    private static final double[] CORE_OY = new double[CORE_SLICES + 1];
+    private static final double[] CORE_OZ = new double[CORE_SLICES + 1];
+
+    static {
+        for (int i = 0; i <= CORE_SLICES; i++) {
+            double a = Math.PI * 2.0 * i / CORE_SLICES;
+            CORE_COS[i] = Math.cos(a);
+            CORE_SIN[i] = Math.sin(a);
+        }
+    }
+
     private static final Map<CometEntity, Ball> BALLS = new WeakHashMap<>();
 
     public CometRenderer(EntityRendererProvider.Context context) {
@@ -168,35 +186,54 @@ public class CometRenderer extends EntityRenderer<CometEntity> {
 
     /** A camera-facing disc, solid in the middle and soft at the rim. */
     private static void coreDisc(BufferBuilder buffer, Matrix4f m, Vec3 c, double radius, Vec3 cam, int color) {
-        Vec3 toCam = cam.subtract(c);
-        if (toCam.lengthSqr() < 1.0E-6 || radius < 0.01) return;
-        toCam = toCam.normalize();
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
-        int r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
-        int slices = 20;
-        double solid = radius * 0.7;
-        for (int i = 0; i < slices; i++) {
-            double a0 = Math.PI * 2.0 * i / slices;
-            double a1 = Math.PI * 2.0 * (i + 1) / slices;
-            Vec3 d0 = right.scale(Math.cos(a0)).add(upOnPlane.scale(Math.sin(a0)));
-            Vec3 d1 = right.scale(Math.cos(a1)).add(upOnPlane.scale(Math.sin(a1)));
-            // Solid fan...
-            put(buffer, m, c, r, g, b, 245);
-            put(buffer, m, c.add(d0.scale(solid)), r, g, b, 245);
-            put(buffer, m, c.add(d1.scale(solid)), r, g, b, 245);
-            put(buffer, m, c.add(d1.scale(solid)), r, g, b, 245);
-            // ...and a soft rim.
-            put(buffer, m, c.add(d0.scale(solid)), r, g, b, 245);
-            put(buffer, m, c.add(d0.scale(radius)), r, g, b, 0);
-            put(buffer, m, c.add(d1.scale(radius)), r, g, b, 0);
-            put(buffer, m, c.add(d1.scale(solid)), r, g, b, 245);
+        if (radius < 0.01) return;
+        double cx = c.x, cy = c.y, cz = c.z;
+        double tcx = cam.x - cx, tcy = cam.y - cy, tcz = cam.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-6) return;
+        double inv = 1.0 / Math.sqrt(len2);
+        tcx *= inv; tcy *= inv; tcz *= inv;
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
         }
-    }
-
-    private static void put(BufferBuilder buffer, Matrix4f m, Vec3 p, int r, int g, int b, int a) {
-        buffer.vertex(m, (float) p.x, (float) p.y, (float) p.z).color(r, g, b, a).endVertex();
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
+        int r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
+        double solid = radius * 0.7;
+        for (int i = 0; i <= CORE_SLICES; i++) {
+            double dx = rx * CORE_COS[i] + ux * CORE_SIN[i];
+            double dy = ry * CORE_COS[i] + uy * CORE_SIN[i];
+            double dz = rz * CORE_COS[i] + uz * CORE_SIN[i];
+            CORE_SX[i] = cx + dx * solid;
+            CORE_SY[i] = cy + dy * solid;
+            CORE_SZ[i] = cz + dz * solid;
+            CORE_OX[i] = cx + dx * radius;
+            CORE_OY[i] = cy + dy * radius;
+            CORE_OZ[i] = cz + dz * radius;
+        }
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        // Solid fan: 2 slices per quad.
+        for (int i = 0; i < CORE_SLICES; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            buffer.vertex(m, fcx, fcy, fcz).color(r, g, b, 245).endVertex();
+            buffer.vertex(m, (float) CORE_SX[i], (float) CORE_SY[i], (float) CORE_SZ[i]).color(r, g, b, 245).endVertex();
+            buffer.vertex(m, (float) CORE_SX[i1], (float) CORE_SY[i1], (float) CORE_SZ[i1]).color(r, g, b, 245).endVertex();
+            buffer.vertex(m, (float) CORE_SX[i2], (float) CORE_SY[i2], (float) CORE_SZ[i2]).color(r, g, b, 245).endVertex();
+        }
+        // Soft rim.
+        for (int i = 0; i < CORE_SLICES; i++) {
+            int i1 = i + 1;
+            buffer.vertex(m, (float) CORE_SX[i], (float) CORE_SY[i], (float) CORE_SZ[i]).color(r, g, b, 245).endVertex();
+            buffer.vertex(m, (float) CORE_OX[i], (float) CORE_OY[i], (float) CORE_OZ[i]).color(r, g, b, 0).endVertex();
+            buffer.vertex(m, (float) CORE_OX[i1], (float) CORE_OY[i1], (float) CORE_OZ[i1]).color(r, g, b, 0).endVertex();
+            buffer.vertex(m, (float) CORE_SX[i1], (float) CORE_SY[i1], (float) CORE_SZ[i1]).color(r, g, b, 245).endVertex();
+        }
     }
 
     private static void drawFire(CometEntity entity, float partialTick, PoseStack poseStack, MultiBufferSource buffers) {

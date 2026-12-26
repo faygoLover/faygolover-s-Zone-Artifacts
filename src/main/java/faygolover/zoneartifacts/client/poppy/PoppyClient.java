@@ -21,6 +21,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
@@ -75,9 +76,14 @@ public final class PoppyClient {
 
     private static final Map<Integer, Sleep> SLEEP = new HashMap<>();
 
+    private static final int PLANT_STRIDE = 9; // x, y, z, scale, seed, cx, cz, swayCos, swaySin
+
     private static final class Field {
         SyncAnomaliesPacket.Entry entry;
-        float[] plants = new float[0]; // x, y, z, scale, angle, seed per plant
+        float[] plants = new float[0];
+        int[] lights = new int[0];
+        @Nullable
+        AABB bounds;
         double groundY;
         int nextScan;
     }
@@ -283,6 +289,8 @@ public final class PoppyClient {
             if (resized || --f.nextScan <= 0) {
                 scan(level, f);
                 f.nextScan = 100;
+            } else {
+                refreshLights(level, f); // every tick: a carried torch must light them smoothly
             }
             petals(level, f, now);
         }
@@ -303,6 +311,8 @@ public final class PoppyClient {
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         double groundSum = 0.0;
         int groundCount = 0;
+        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         for (int x = x0; x <= x1; x++) {
             for (int z = z0; z <= z1; z++) {
                 int top = Integer.MIN_VALUE;
@@ -318,21 +328,60 @@ public final class PoppyClient {
                 if (top == Integer.MIN_VALUE) continue;
                 groundSum += top;
                 groundCount++;
+                if (x < minX) minX = x;
+                if (x + 1 > maxX) maxX = x + 1;
+                if (top < minY) minY = top;
+                if (top + 1.2 > maxY) maxY = top + 1.2;
+                if (z < minZ) minZ = z;
+                if (z + 1 > maxZ) maxZ = z + 1;
                 RandomSource r = RandomSource.create(BlockPos.asLong(x, top, z) * 31L);
                 for (int i = 0; i < per; i++) {
-                    out.add((float) (x + 0.1 + r.nextDouble() * 0.8));
-                    out.add((float) top);
-                    out.add((float) (z + 0.1 + r.nextDouble() * 0.8));
-                    out.add(0.6f + r.nextFloat() * 0.5f);
-                    out.add(r.nextFloat() * (float) Math.PI);
-                    out.add(r.nextFloat() * 100.0f);
+                    float px = (float) (x + 0.1 + r.nextDouble() * 0.8);
+                    float py = (float) top;
+                    float pz = (float) (z + 0.1 + r.nextDouble() * 0.8);
+                    float scale = 0.6f + r.nextFloat() * 0.5f;
+                    float angle = r.nextFloat() * (float) Math.PI;
+                    float seed = r.nextFloat() * 100.0f;
+                    float half = 0.42f * scale;
+                    out.add(px);
+                    out.add(py);
+                    out.add(pz);
+                    out.add(scale);
+                    out.add(seed);
+                    out.add(Mth.cos(angle) * half);
+                    out.add(Mth.sin(angle) * half);
+                    out.add(Mth.cos(angle + 0.7f));
+                    out.add(Mth.sin(angle + 0.7f));
                 }
             }
         }
         float[] arr = new float[out.size()];
         for (int i = 0; i < arr.length; i++) arr[i] = out.get(i);
         f.plants = arr;
+        f.lights = new int[arr.length / PLANT_STRIDE];
+        f.bounds = groundCount > 0 ? new AABB(minX - 0.6, minY - 0.2, minZ - 0.6, maxX + 0.6, maxY + 0.2, maxZ + 0.6) : null;
         f.groundY = groundCount > 0 ? groundSum / groundCount : zone.minY;
+        refreshLights(level, f);
+    }
+
+    private static void refreshLights(ClientLevel level, Field f) {
+        float[] a = f.plants;
+        int[] lights = f.lights;
+        BlockPos.MutableBlockPos lp = new BlockPos.MutableBlockPos();
+        int lastBx = Integer.MIN_VALUE, lastBy = Integer.MIN_VALUE, lastBz = Integer.MIN_VALUE;
+        int lastLight = 0;
+        for (int i = 0, idx = 0; i + PLANT_STRIDE - 1 < a.length; i += PLANT_STRIDE, idx++) {
+            int bx = Mth.floor(a[i]);
+            int by = Mth.floor(a[i + 1]);
+            int bz = Mth.floor(a[i + 2]);
+            if (bx != lastBx || by != lastBy || bz != lastBz) {
+                lastBx = bx;
+                lastBy = by;
+                lastBz = bz;
+                lastLight = LevelRenderer.getLightColor(level, lp.set(bx, by, bz));
+            }
+            lights[idx] = lastLight;
+        }
     }
 
     /** Swarms of petals wandering over the field, each trailing petals. */
@@ -372,21 +421,37 @@ public final class PoppyClient {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) return;
-        TextureAtlasSprite sprite = mc.getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(POPPY);
+        Frustum frustum = event.getFrustum();
+        TextureAtlasSprite sprite = null;
         float time = (level.getGameTime() % 72000L) + event.getPartialTick();
         Vec3 cam = event.getCamera().getPosition();
-        PoseStack poseStack = event.getPoseStack();
-        poseStack.pushPose();
-        poseStack.translate(-cam.x, -cam.y, -cam.z);
-        Matrix4f m = poseStack.last().pose();
-        Matrix3f nm = poseStack.last().normal();
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        VertexConsumer vc = buffers.getBuffer(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
-        BlockPos.MutableBlockPos lp = new BlockPos.MutableBlockPos();
+        PoseStack poseStack = null;
+        Matrix4f m = null;
+        Matrix3f nm = null;
+        MultiBufferSource.BufferSource buffers = null;
+        VertexConsumer vc = null;
+        float u0 = 0.0f, u1 = 0.0f, v0 = 0.0f, v1 = 0.0f;
         for (Field f : FIELDS.values()) {
             if (f.entry != null && !f.entry.visible()) continue;
+            if (f.bounds == null || f.plants.length == 0) continue;
+            if (frustum != null && !frustum.isVisible(f.bounds)) continue;
+            if (vc == null) {
+                sprite = mc.getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(POPPY);
+                u0 = sprite.getU0();
+                u1 = sprite.getU1();
+                v0 = sprite.getV0();
+                v1 = sprite.getV1();
+                poseStack = event.getPoseStack();
+                poseStack.pushPose();
+                poseStack.translate(-cam.x, -cam.y, -cam.z);
+                m = poseStack.last().pose();
+                nm = poseStack.last().normal();
+                buffers = mc.renderBuffers().bufferSource();
+                vc = buffers.getBuffer(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
+            }
             float[] a = f.plants;
-            for (int i = 0; i + 5 < a.length; i += 6) {
+            int[] lights = f.lights;
+            for (int i = 0, idx = 0; i + PLANT_STRIDE - 1 < a.length; i += PLANT_STRIDE, idx++) {
                 float x = a[i];
                 float y = a[i + 1];
                 float z = a[i + 2];
@@ -394,30 +459,34 @@ public final class PoppyClient {
                 double dz = z - cam.z;
                 if (dx * dx + dz * dz > NEAR * NEAR) continue;
                 float scale = a[i + 3];
-                float angle = a[i + 4];
-                float seed = a[i + 5];
-                int light = LevelRenderer.getLightColor(level, lp.set(Mth.floor(x), Mth.floor(y), Mth.floor(z)));
+                float seed = a[i + 4];
+                float cx = a[i + 5];
+                float cz = a[i + 6];
                 float sway = 0.05f * scale * Mth.sin(time * 0.05f + seed) + 0.03f * scale * Mth.sin(time * 0.13f + seed * 2.0f);
-                cross(vc, m, nm, sprite, x, y, z, 0.42f * scale, 0.8f * scale, angle, sway, light);
+                float sx = a[i + 7] * sway;
+                float sz = a[i + 8] * sway;
+                cross(vc, m, nm, u0, u1, v0, v1, x, y, z, 0.8f * scale, cx, cz, sx, sz, lights[idx]);
             }
         }
-        buffers.endBatch(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
-        poseStack.popPose();
+        if (vc != null) {
+            buffers.endBatch(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
+            poseStack.popPose();
+        }
     }
 
-    private static void cross(VertexConsumer vc, Matrix4f m, Matrix3f nm, TextureAtlasSprite sprite, float x, float y, float z,
-                              float half, float height, float angle, float sway, int light) {
-        for (int k = 0; k < 2; k++) {
-            float a = angle + k * (float) Math.PI * 0.5f;
-            float cx = Mth.cos(a) * half;
-            float cz = Mth.sin(a) * half;
-            float sx = Mth.cos(angle + 0.7f) * sway;
-            float sz = Mth.sin(angle + 0.7f) * sway;
-            vertex(vc, m, nm, x - cx, y, z - cz, sprite.getU0(), sprite.getV1(), light);
-            vertex(vc, m, nm, x + cx, y, z + cz, sprite.getU1(), sprite.getV1(), light);
-            vertex(vc, m, nm, x + cx + sx, y + height, z + cz + sz, sprite.getU1(), sprite.getV0(), light);
-            vertex(vc, m, nm, x - cx + sx, y + height, z - cz + sz, sprite.getU0(), sprite.getV0(), light);
-        }
+    private static void cross(VertexConsumer vc, Matrix4f m, Matrix3f nm, float u0, float u1, float v0, float v1,
+                              float x, float y, float z, float height, float cx, float cz, float sx, float sz, int light) {
+        float topY = y + height;
+        // Plane 0: (cx, cz)
+        vertex(vc, m, nm, x - cx, y, z - cz, u0, v1, light);
+        vertex(vc, m, nm, x + cx, y, z + cz, u1, v1, light);
+        vertex(vc, m, nm, x + cx + sx, topY, z + cz + sz, u1, v0, light);
+        vertex(vc, m, nm, x - cx + sx, topY, z - cz + sz, u0, v0, light);
+        // Plane 1 (+90°): (-cz, cx)
+        vertex(vc, m, nm, x + cz, y, z - cx, u0, v1, light);
+        vertex(vc, m, nm, x - cz, y, z + cx, u1, v1, light);
+        vertex(vc, m, nm, x - cz + sx, topY, z + cx + sz, u1, v0, light);
+        vertex(vc, m, nm, x + cz + sx, topY, z - cx + sz, u0, v0, light);
     }
 
     private static void vertex(VertexConsumer vc, Matrix4f m, Matrix3f nm, float x, float y, float z, float u, float v, int light) {

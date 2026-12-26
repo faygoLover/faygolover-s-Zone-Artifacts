@@ -20,7 +20,9 @@ import faygolover.zoneartifacts.tesla.TeslaEntity;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -39,6 +41,7 @@ import org.joml.Vector3f;
 public final class Halo {
 
     private static final double MAX_DISTANCE = 64.0;
+    private static final float[][] CORNERS = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
 
     private record Extra(Vec3 pos, double radius, float r, float g, float b, float strength) {
     }
@@ -72,6 +75,7 @@ public final class Halo {
         Vec3 cam = camera.getPosition();
         Vector3f left = camera.getLeftVector();
         Vector3f up = camera.getUpVector();
+        Frustum frustum = event.getFrustum();
         PoseStack poseStack = Gas.lateStagePose(event);
         Matrix4f m = poseStack.last().pose();
 
@@ -104,12 +108,16 @@ public final class Halo {
                 radius = 1.3 * size;
             }
             radius *= 0.96 + 0.04 * breath;
-            quad(buffer, m, c.subtract(cam), left, up, radius, r, g, b, strength);
+            if (frustum != null && !frustum.isVisible(new AABB(c.x - radius, c.y - radius, c.z - radius,
+                    c.x + radius, c.y + radius, c.z + radius))) continue;
+            quad(buffer, m, c.x - cam.x, c.y - cam.y, c.z - cam.z, left, up, radius, r, g, b, strength);
             any = true;
         }
         for (Extra x : EXTRA) {
             if (x.pos.distanceToSqr(cam) > MAX_DISTANCE * MAX_DISTANCE) continue;
-            quad(buffer, m, x.pos.subtract(cam), left, up, x.radius, x.r, x.g, x.b, x.strength);
+            if (frustum != null && !frustum.isVisible(new AABB(x.pos.x - x.radius, x.pos.y - x.radius, x.pos.z - x.radius,
+                    x.pos.x + x.radius, x.pos.y + x.radius, x.pos.z + x.radius))) continue;
+            quad(buffer, m, x.pos.x - cam.x, x.pos.y - cam.y, x.pos.z - cam.z, left, up, x.radius, x.r, x.g, x.b, x.strength);
             any = true;
         }
         EXTRA.clear();
@@ -131,13 +139,12 @@ public final class Halo {
         RenderSystem.disableBlend();
     }
 
-    private static void quad(BufferBuilder buffer, Matrix4f m, Vec3 c, Vector3f left, Vector3f up, double radius,
+    private static void quad(BufferBuilder buffer, Matrix4f m, double cx, double cy, double cz, Vector3f left, Vector3f up, double radius,
                              float r, float g, float b, float a) {
-        float[][] corners = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
-        for (float[] k : corners) {
-            double x = c.x + (left.x() * k[0] + up.x() * k[1]) * radius;
-            double y = c.y + (left.y() * k[0] + up.y() * k[1]) * radius;
-            double z = c.z + (left.z() * k[0] + up.z() * k[1]) * radius;
+        for (float[] k : CORNERS) {
+            double x = cx + (left.x() * k[0] + up.x() * k[1]) * radius;
+            double y = cy + (left.y() * k[0] + up.y() * k[1]) * radius;
+            double z = cz + (left.z() * k[0] + up.z() * k[1]) * radius;
             buffer.vertex(m, (float) x, (float) y, (float) z).uv(k[0], k[1]).color(r, g, b, a).endVertex();
         }
     }

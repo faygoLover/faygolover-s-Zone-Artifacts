@@ -16,13 +16,14 @@ import faygolover.zoneartifacts.client.GlowRenderType;
 import faygolover.zoneartifacts.client.tesla.FireDraw;
 import faygolover.zoneartifacts.config.ModClientConfig;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -51,6 +52,45 @@ public final class GravityRenderer {
 
     private static final int RELEASE_TICKS = 14;
     private static final int RING_POINTS = 40;
+    private static final int DISC_SLICES = 24;
+    private static final int BLOB_POINTS = 16;
+
+    private static final double[] RING_COS = new double[RING_POINTS + 1];
+    private static final double[] RING_SIN = new double[RING_POINTS + 1];
+    private static final double[] DISC_COS = new double[DISC_SLICES + 1];
+    private static final double[] DISC_SIN = new double[DISC_SLICES + 1];
+    private static final double[] BLOB_COS = new double[BLOB_POINTS + 1];
+    private static final double[] BLOB_SIN = new double[BLOB_POINTS + 1];
+
+    static {
+        for (int i = 0; i <= RING_POINTS; i++) {
+            double a = Math.PI * 2.0 * i / RING_POINTS;
+            RING_COS[i] = Math.cos(a);
+            RING_SIN[i] = Math.sin(a);
+        }
+        for (int i = 0; i <= DISC_SLICES; i++) {
+            double a = Math.PI * 2.0 * i / DISC_SLICES;
+            DISC_COS[i] = Math.cos(a);
+            DISC_SIN[i] = Math.sin(a);
+        }
+        for (int i = 0; i <= BLOB_POINTS; i++) {
+            double a = Math.PI * 2.0 * i / BLOB_POINTS;
+            BLOB_COS[i] = Math.cos(a);
+            BLOB_SIN[i] = Math.sin(a);
+        }
+    }
+
+    private static final Quaternionf DEBRIS_ROT = new Quaternionf();
+    private static final BlockPos.MutableBlockPos LIGHT_POS = new BlockPos.MutableBlockPos();
+    private static final java.util.Map<Long, double[]> BLOB_CACHE = new java.util.HashMap<>();
+
+    private static boolean stateVisible(@javax.annotation.Nullable Frustum frustum, GravityClientHandler.State state) {
+        if (frustum == null) return true;
+        Vec3 c = state.center();
+        double reach = Gravity.reach(state.entry().size()) * 1.7 + 1.5;
+        // Its ground patch and whirl can lie up to 3 blocks under the zone.
+        return frustum.isVisible(new AABB(c.x - reach, c.y - reach - 3.0, c.z - reach, c.x + reach, c.y + reach, c.z + reach));
+    }
 
     private GravityRenderer() {
     }
@@ -73,27 +113,32 @@ public final class GravityRenderer {
 
     private static void renderSolid(RenderLevelStageEvent event, Minecraft mc) {
         float partial = event.getPartialTick();
-        long now = mc.level.getGameTime();
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
         PoseStack poseStack = event.getPoseStack();
         MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
         BlockRenderDispatcher blocks = mc.getBlockRenderer();
+        boolean any = false;
 
         // Debris: real block models, shrunk and spinning.
         for (GravityClientHandler.State state : GravityClientHandler.states()) {
             for (GravityClientHandler.Debris d : state.debris()) {
                 Vec3 p = d.pos(partial);
-                int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(p));
+                // Each bit on its own: after a release they fly far out of the zone.
+                double pad = d.size();
+                if (frustum != null && !frustum.isVisible(new AABB(p.x - pad, p.y - pad, p.z - pad, p.x + pad, p.y + pad, p.z + pad))) continue;
+                int light = LevelRenderer.getLightColor(mc.level, LIGHT_POS.set(Mth.floor(p.x), Mth.floor(p.y), Mth.floor(p.z)));
                 poseStack.pushPose();
                 poseStack.translate(p.x - cam.x, p.y - cam.y, p.z - cam.z);
-                poseStack.mulPose(new Quaternionf().rotationAxis(d.angle(partial), d.axis().x(), d.axis().y(), d.axis().z()));
+                poseStack.mulPose(DEBRIS_ROT.rotationAxis(d.angle(partial), d.axis().x(), d.axis().y(), d.axis().z()));
                 poseStack.scale(d.size(), d.size(), d.size());
                 poseStack.translate(-0.5, -0.5, -0.5);
                 blocks.renderSingleBlock(d.state(), poseStack, bufferSource, light, OverlayTexture.NO_OVERLAY);
                 poseStack.popPose();
+                any = true;
             }
         }
-        bufferSource.endBatch();
+        if (any) bufferSource.endBatch();
     }
 
     /** The soft shapes go after the air distortion ({@code Distortion}, low priority), so the
@@ -107,6 +152,21 @@ public final class GravityRenderer {
         float partial = event.getPartialTick();
         long now = mc.level.getGameTime();
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
+        boolean anyVisible = false;
+        for (GravityClientHandler.State state : GravityClientHandler.states()) {
+            if (!state.entry().visible() || !stateVisible(frustum, state)) continue;
+            boolean draws = switch (state.kind()) {
+                case PLESH -> state.groundY() != null || state.active();
+                case VORONKA -> state.active();
+                default -> false;
+            };
+            if (draws) {
+                anyVisible = true;
+                break;
+            }
+        }
+        if (!anyVisible) return;
         PoseStack poseStack = event.getPoseStack();
 
         // Soft dark shapes: alpha-blended, no depth writes.
@@ -126,7 +186,7 @@ public final class GravityRenderer {
         buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
 
         for (GravityClientHandler.State state : GravityClientHandler.states()) {
-            if (!state.entry().visible()) continue;
+            if (!state.entry().visible() || !stateVisible(frustum, state)) continue;
             Vec3 c = state.center();
             double half = state.entry().size() * 0.5;
             double reach = Gravity.reach(state.entry().size());
@@ -171,14 +231,17 @@ public final class GravityRenderer {
         long now = mc.level.getGameTime();
         float time = (now % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
         Matrix4f matrix = poseStack.last().pose();
         MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
-        VertexConsumer buffer = bufferSource.getBuffer(GlowRenderType.GLOW);
+        VertexConsumer buffer = null;
 
         for (GravityClientHandler.State state : GravityClientHandler.states()) {
+            if (!stateVisible(frustum, state)) continue;
+            if (buffer == null) buffer = bufferSource.getBuffer(GlowRenderType.GLOW);
             Vec3 c = state.center();
             double half = state.entry().size() * 0.5;
             double reach = Gravity.reach(state.entry().size());
@@ -257,7 +320,7 @@ public final class GravityRenderer {
             }
         }
 
-        bufferSource.endBatch(GlowRenderType.GLOW);
+        if (buffer != null) bufferSource.endBatch(GlowRenderType.GLOW);
         poseStack.popPose();
     }
 
@@ -317,8 +380,7 @@ public final class GravityRenderer {
         float[] widths = new float[RING_POINTS + 1];
         int[] colors = new int[RING_POINTS + 1];
         for (int i = 0; i <= RING_POINTS; i++) {
-            double a = Math.PI * 2.0 * i / RING_POINTS;
-            points[i] = new Vec3(c.x + Math.cos(a) * radius, c.y, c.z + Math.sin(a) * radius);
+            points[i] = new Vec3(c.x + RING_COS[i] * radius, c.y, c.z + RING_SIN[i] * radius);
             widths[i] = 0.05f + 0.1f * (1 - life);
             colors[i] = FireDraw.argb(alpha, 225, 225, 215);
         }
@@ -328,60 +390,91 @@ public final class GravityRenderer {
     /** A camera-facing circle drawn as a ribbon. */
     private static void ring(Matrix4f matrix, VertexConsumer buffer, Vec3 c, double radius, Vec3 cam, float halfWidth, int color) {
         if (((color >>> 24) & 0xFF) <= 2 || radius <= 0.01) return;
-        Vec3 toCam = cam.subtract(c);
-        if (toCam.lengthSqr() < 1.0E-6) return;
-        toCam = toCam.normalize();
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
+        double cx = c.x, cy = c.y, cz = c.z;
+        double tcx = cam.x - cx, tcy = cam.y - cy, tcz = cam.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-6) return;
+        double inv = 1.0 / Math.sqrt(len2);
+        tcx *= inv; tcy *= inv; tcz *= inv;
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
+        }
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
         Vec3[] points = new Vec3[RING_POINTS + 1];
         float[] widths = new float[RING_POINTS + 1];
         int[] colors = new int[RING_POINTS + 1];
         for (int i = 0; i <= RING_POINTS; i++) {
-            double a = Math.PI * 2.0 * i / RING_POINTS;
-            points[i] = c.add(right.scale(Math.cos(a) * radius)).add(upOnPlane.scale(Math.sin(a) * radius));
+            double ca = RING_COS[i] * radius;
+            double sa = RING_SIN[i] * radius;
+            points[i] = new Vec3(cx + rx * ca + ux * sa, cy + ry * ca + uy * sa, cz + rz * ca + uz * sa);
             widths[i] = halfWidth;
             colors[i] = color;
         }
         FireDraw.ribbon(matrix, buffer, points, widths, colors, cam);
     }
 
-    /** A camera-facing soft disc (dark: plain alpha blending), a fan of quads with a repeated corner. */
+    /** A camera-facing soft disc (dark: plain alpha blending), 2 fan slices per quad. */
     private static void disc(BufferBuilder buffer, Matrix4f m, Vec3 c, double radius, Vec3 cam, int r, int g, int b, int alpha) {
-        Vec3 toCam = cam.subtract(c);
-        if (toCam.lengthSqr() < 1.0E-6 || alpha <= 2) return;
-        toCam = toCam.normalize();
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
-        int slices = 24;
-        for (int i = 0; i < slices; i++) {
-            double a0 = Math.PI * 2.0 * i / slices;
-            double a1 = Math.PI * 2.0 * (i + 1) / slices;
-            Vec3 p0 = c.add(right.scale(Math.cos(a0) * radius)).add(upOnPlane.scale(Math.sin(a0) * radius));
-            Vec3 p1 = c.add(right.scale(Math.cos(a1) * radius)).add(upOnPlane.scale(Math.sin(a1) * radius));
-            buffer.vertex(m, (float) c.x, (float) c.y, (float) c.z).color(r, g, b, alpha).endVertex();
-            buffer.vertex(m, (float) p0.x, (float) p0.y, (float) p0.z).color(r, g, b, 0).endVertex();
-            buffer.vertex(m, (float) p1.x, (float) p1.y, (float) p1.z).color(r, g, b, 0).endVertex();
-            buffer.vertex(m, (float) p1.x, (float) p1.y, (float) p1.z).color(r, g, b, 0).endVertex();
+        if (alpha <= 2) return;
+        double cx = c.x, cy = c.y, cz = c.z;
+        double tcx = cam.x - cx, tcy = cam.y - cy, tcz = cam.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-6) return;
+        double inv = 1.0 / Math.sqrt(len2);
+        tcx *= inv; tcy *= inv; tcz *= inv;
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
+        }
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        for (int i = 0; i < DISC_SLICES; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            buffer.vertex(m, fcx, fcy, fcz).color(r, g, b, alpha).endVertex();
+            double c0 = DISC_COS[i] * radius, s0 = DISC_SIN[i] * radius;
+            buffer.vertex(m, (float) (cx + rx * c0 + ux * s0), (float) (cy + ry * c0 + uy * s0), (float) (cz + rz * c0 + uz * s0)).color(r, g, b, 0).endVertex();
+            double c1 = DISC_COS[i1] * radius, s1 = DISC_SIN[i1] * radius;
+            buffer.vertex(m, (float) (cx + rx * c1 + ux * s1), (float) (cy + ry * c1 + uy * s1), (float) (cz + rz * c1 + uz * s1)).color(r, g, b, 0).endVertex();
+            double c2 = DISC_COS[i2] * radius, s2 = DISC_SIN[i2] * radius;
+            buffer.vertex(m, (float) (cx + rx * c2 + ux * s2), (float) (cy + ry * c2 + uy * s2), (float) (cz + rz * c2 + uz * s2)).color(r, g, b, 0).endVertex();
         }
     }
 
-    /** An irregular flat patch lying on the ground, seeded so it keeps its shape. */
+    /** An irregular flat patch lying on the ground, seeded so it keeps its shape (2 fan slices per quad). */
     private static void flatBlob(BufferBuilder buffer, Matrix4f m, Vec3 c, double radius, long seed, int r, int g, int b, int alpha) {
-        java.util.Random shape = new java.util.Random(seed);
-        int points = 16;
-        double[] radii = new double[points];
-        for (int i = 0; i < points; i++) radii[i] = radius * (0.75 + shape.nextDouble() * 0.3);
-        for (int i = 0; i < points; i++) {
-            double a0 = Math.PI * 2.0 * i / points;
-            double a1 = Math.PI * 2.0 * (i + 1) / points;
-            double r0 = radii[i];
-            double r1 = radii[(i + 1) % points];
-            buffer.vertex(m, (float) c.x, (float) c.y, (float) c.z).color(r, g, b, alpha).endVertex();
-            buffer.vertex(m, (float) (c.x + Math.cos(a0) * r0), (float) c.y, (float) (c.z + Math.sin(a0) * r0)).color(r, g, b, alpha / 3).endVertex();
-            buffer.vertex(m, (float) (c.x + Math.cos(a1) * r1), (float) c.y, (float) (c.z + Math.sin(a1) * r1)).color(r, g, b, alpha / 3).endVertex();
-            buffer.vertex(m, (float) (c.x + Math.cos(a1) * r1), (float) c.y, (float) (c.z + Math.sin(a1) * r1)).color(r, g, b, alpha / 3).endVertex();
+        double[] factors = BLOB_CACHE.get(seed);
+        if (factors == null) {
+            if (BLOB_CACHE.size() > 128) BLOB_CACHE.clear();
+            java.util.Random shape = new java.util.Random(seed);
+            factors = new double[BLOB_POINTS];
+            for (int i = 0; i < BLOB_POINTS; i++) factors[i] = 0.75 + shape.nextDouble() * 0.3;
+            BLOB_CACHE.put(seed, factors);
+        }
+        int edgeAlpha = alpha / 3;
+        float fcx = (float) c.x, fcy = (float) c.y, fcz = (float) c.z;
+        for (int i = 0; i < BLOB_POINTS; i += 2) {
+            int i1 = (i + 1) % BLOB_POINTS;
+            int i2 = (i + 2) % BLOB_POINTS;
+            double r0 = radius * factors[i];
+            double r1 = radius * factors[i1];
+            double r2 = radius * factors[i2];
+            buffer.vertex(m, fcx, fcy, fcz).color(r, g, b, alpha).endVertex();
+            buffer.vertex(m, (float) (c.x + BLOB_COS[i] * r0), fcy, (float) (c.z + BLOB_SIN[i] * r0)).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(m, (float) (c.x + BLOB_COS[i1] * r1), fcy, (float) (c.z + BLOB_SIN[i1] * r1)).color(r, g, b, edgeAlpha).endVertex();
+            buffer.vertex(m, (float) (c.x + BLOB_COS[i2] * r2), fcy, (float) (c.z + BLOB_SIN[i2] * r2)).color(r, g, b, edgeAlpha).endVertex();
         }
     }
 }

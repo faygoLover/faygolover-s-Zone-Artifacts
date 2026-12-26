@@ -141,7 +141,6 @@ public class BubbleRenderer extends EntityRenderer<BubbleEntity> {
 
     /** How lit it is where it floats (the film isn't a light source; at night it's dim). */
     private static float lit(BubbleEntity entity, int packed, float partial) {
-        float block = LightTexture.block(packed) / 15.0f;
         return faygolover.zoneartifacts.client.ZoneLight.at((ClientLevel) entity.level(), entity.position(), partial);
     }
 

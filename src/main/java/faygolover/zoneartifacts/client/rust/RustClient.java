@@ -30,6 +30,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -324,6 +325,7 @@ public final class RustClient {
         float partial = event.getPartialTick();
         float time = (now % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
         PoseStack poseStack = event.getPoseStack();
         // Before the camera offset: the moss buffers are placed relative to it in float precision.
         Matrix4f view = new Matrix4f(poseStack.last().pose());
@@ -341,8 +343,8 @@ public final class RustClient {
             if (shader != null) {
                 if (shader.CHUNK_OFFSET != null) shader.CHUNK_OFFSET.set(0.0f, 0.0f, 0.0f);
                 for (Zone z : ZONES.values()) {
-                    if (z.entry != null && !z.entry.visible()) continue;
-                    if (z.entry == null) continue;
+                    if (z.entry == null || !z.entry.visible()) continue;
+                    if (frustum != null && !frustum.isVisible(AnomalyGeometry.box(z.entry).inflate(1.0))) continue;
                     if (z.dirty) build(level, z);
                     VertexBuffer vbo = z.layers[layer];
                     if (vbo == null) continue;
@@ -362,8 +364,8 @@ public final class RustClient {
             boolean any = false;
             RenderType type = LAYER_TYPES[layer];
             for (Zone z : ZONES.values()) {
-                if (z.entry != null && !z.entry.visible()) continue;
-                if (z.entry == null || z.spot == null) continue;
+                if (z.entry == null || !z.entry.visible() || z.spot == null) continue;
+                if (frustum != null && !frustum.isVisible(AnomalyGeometry.box(z.entry).inflate(1.0))) continue;
                 float heat = heat(z, now, partial);
                 if (heat <= 0.01f) continue;
                 VertexConsumer vc = buffers.getBuffer(type);
@@ -389,11 +391,13 @@ public final class RustClient {
             poseStack.popPose();
             return;
         }
-        VertexConsumer glow = buffers.getBuffer(GlowRenderType.GLOW);
+        VertexConsumer glow = null;
         for (Zone z : ZONES.values()) {
-            if (z.entry != null && !z.entry.visible()) continue;
-            if (z.spot == null || z.entry == null) continue;
+            if (z.entry == null || !z.entry.visible() || z.spot == null) continue;
+            if (frustum != null && !frustum.isVisible(AnomalyGeometry.box(z.entry).inflate(1.0))) continue;
             float heat = heat(z, now, partial);
+            if (heat <= 0.01f) continue;
+            if (glow == null) glow = buffers.getBuffer(GlowRenderType.GLOW);
             float pulse = 0.8f + 0.2f * Mth.sin(time * 0.09f) + 0.08f * Mth.sin(time * 0.31f);
             int[] f = z.faces;
             for (int i = 0; i + 3 < f.length; i += 4) {
@@ -405,7 +409,7 @@ public final class RustClient {
                 glowFace(glow, m, f[i], f[i + 1], f[i + 2], d, 0.06, (int) (255 * 0.4f * h * pulse));
             }
         }
-        buffers.endBatch(GlowRenderType.GLOW);
+        if (glow != null) buffers.endBatch(GlowRenderType.GLOW);
         poseStack.popPose();
     }
 

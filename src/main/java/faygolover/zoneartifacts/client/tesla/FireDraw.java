@@ -43,28 +43,46 @@ public final class FireDraw {
      * survives back-face culling.
      */
     public static void ribbon(Matrix4f matrix, VertexConsumer buffer, Vec3[] points, float[] halfWidths, int[] colors, Vec3 camPos) {
+        double camX = camPos.x, camY = camPos.y, camZ = camPos.z;
         for (int i = 0; i < points.length - 1; i++) {
             Vec3 pa = points[i];
             Vec3 pb = points[i + 1];
-            Vec3 segDir = pb.subtract(pa);
-            double segLen = segDir.length();
-            if (segLen < 1.0E-5) continue;
-            segDir = segDir.scale(1.0 / segLen);
+            double ax = pa.x, ay = pa.y, az = pa.z;
+            double bx = pb.x, by = pb.y, bz = pb.z;
 
-            Vec3 toCam = camPos.subtract(pa.add(pb).scale(0.5));
-            double toCamLen = toCam.length();
-            if (toCamLen < 1.0E-4) continue;
-            Vec3 side = segDir.cross(toCam.scale(1.0 / toCamLen));
-            double sideLen = side.length();
-            if (sideLen < 1.0E-4) continue;
-            side = side.scale(1.0 / sideLen);
+            double sdx = bx - ax, sdy = by - ay, sdz = bz - az;
+            double segLen2 = sdx * sdx + sdy * sdy + sdz * sdz;
+            if (segLen2 < 1.0E-10) continue;
+            double invSeg = 1.0 / Math.sqrt(segLen2);
+            sdx *= invSeg; sdy *= invSeg; sdz *= invSeg;
 
-            Vec3 sa = side.scale(halfWidths[i]);
-            Vec3 sb = side.scale(halfWidths[i + 1]);
-            vertex(buffer, matrix, pa.subtract(sa), colors[i]);
-            vertex(buffer, matrix, pa.add(sa), colors[i]);
-            vertex(buffer, matrix, pb.add(sb), colors[i + 1]);
-            vertex(buffer, matrix, pb.subtract(sb), colors[i + 1]);
+            double tcx = camX - (ax + bx) * 0.5;
+            double tcy = camY - (ay + by) * 0.5;
+            double tcz = camZ - (az + bz) * 0.5;
+            double toCamLen2 = tcx * tcx + tcy * tcy + tcz * tcz;
+            if (toCamLen2 < 1.0E-8) continue;
+            double invCam = 1.0 / Math.sqrt(toCamLen2);
+            tcx *= invCam; tcy *= invCam; tcz *= invCam;
+
+            double sx = sdy * tcz - sdz * tcy;
+            double sy = sdz * tcx - sdx * tcz;
+            double sz = sdx * tcy - sdy * tcx;
+            double sideLen2 = sx * sx + sy * sy + sz * sz;
+            if (sideLen2 < 1.0E-8) continue;
+            double invSide = 1.0 / Math.sqrt(sideLen2);
+            sx *= invSide; sy *= invSide; sz *= invSide;
+
+            double wa = halfWidths[i];
+            double wb = halfWidths[i + 1];
+            int ca = colors[i];
+            int cb = colors[i + 1];
+            int ra = (ca >> 16) & 0xFF, ga = (ca >> 8) & 0xFF, ba = ca & 0xFF, aa = (ca >>> 24) & 0xFF;
+            int rb = (cb >> 16) & 0xFF, gb = (cb >> 8) & 0xFF, bb = cb & 0xFF, ab = (cb >>> 24) & 0xFF;
+
+            buffer.vertex(matrix, (float) (ax - sx * wa), (float) (ay - sy * wa), (float) (az - sz * wa)).color(ra, ga, ba, aa).endVertex();
+            buffer.vertex(matrix, (float) (ax + sx * wa), (float) (ay + sy * wa), (float) (az + sz * wa)).color(ra, ga, ba, aa).endVertex();
+            buffer.vertex(matrix, (float) (bx + sx * wb), (float) (by + sy * wb), (float) (bz + sz * wb)).color(rb, gb, bb, ab).endVertex();
+            buffer.vertex(matrix, (float) (bx - sx * wb), (float) (by - sy * wb), (float) (bz - sz * wb)).color(rb, gb, bb, ab).endVertex();
         }
     }
 

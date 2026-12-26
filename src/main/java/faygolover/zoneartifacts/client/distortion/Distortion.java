@@ -16,7 +16,9 @@ import faygolover.zoneartifacts.client.render.ZaShaders;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -24,7 +26,6 @@ import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
 import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
@@ -56,6 +57,45 @@ public final class Distortion {
 
     @Nullable
     private static TextureTarget copy;
+
+    // Reusable scratch buffers (render thread only).
+    private static final List<Patch> PATCHES = new ArrayList<>();
+    private static final List<Patch> READY = new ArrayList<>();
+    private static final List<Patch> SPLIT = new ArrayList<>();
+    private static final double[] POINT_OUT = new double[7];
+    private static final Vector4f TMP_V4 = new Vector4f();
+    private static float[] bufPx = new float[0];
+    private static float[] bufPy = new float[0];
+    private static float[] bufPz = new float[0];
+    private static float[] bufU = new float[0];
+    private static float[] bufV = new float[0];
+    private static float[] bufA = new float[0];
+    private static final double[][] CIRCLE_CACHE = new double[65][];
+
+    private static double[] circle(int segments) {
+        double[] c = segments < CIRCLE_CACHE.length ? CIRCLE_CACHE[segments] : null;
+        if (c == null) {
+            c = new double[(segments + 1) * 3];
+            for (int j = 0; j <= segments; j++) {
+                double a = Math.PI * 2.0 * j / segments;
+                c[j * 3] = a;
+                c[j * 3 + 1] = Math.cos(a);
+                c[j * 3 + 2] = Math.sin(a);
+            }
+            if (segments < CIRCLE_CACHE.length) CIRCLE_CACHE[segments] = c;
+        }
+        return c;
+    }
+
+    private static void ensureBuffers(int count) {
+        if (bufPx.length >= count) return;
+        bufPx = new float[count];
+        bufPy = new float[count];
+        bufPz = new float[count];
+        bufU = new float[count];
+        bufV = new float[count];
+        bufA = new float[count];
+    }
 
     private Distortion() {
     }
@@ -125,8 +165,9 @@ public final class Distortion {
         /** The band of stronger refraction runs round in waves this deep (fraction of the radius). */
         private double rimWave;
         private double radius;
-        private Vec3 right;
-        private Vec3 up;
+        private double rx, ry, rz;
+        private double ux, uy, uz;
+        private double[] circle;
 
         public Lens(Vec3 c, double radius, double pinch, double twist, double ripple, double ripplePhase,
                     double bump, double bumpAt, double bumpWidth, double blur, float alpha, int rings, int segments) {
@@ -170,15 +211,26 @@ public final class Distortion {
 
         @Override
         boolean prepare(Vec3 cam) {
-            Vec3 toCam = cam.subtract(anchor);
-            double dist = toCam.length();
+            double tcx = cam.x - anchor.x;
+            double tcy = cam.y - anchor.y;
+            double tcz = cam.z - anchor.z;
+            double dist = Math.sqrt(tcx * tcx + tcy * tcy + tcz * tcz);
             // Must stay in front of the camera: shrink it when you're close (or inside).
             radius = Math.min(radius0, dist * 0.7);
             if (radius < 0.15 || alpha <= 0.004f) return false;
-            toCam = toCam.scale(1.0 / dist);
-            Vec3 helper = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-            right = toCam.cross(helper).normalize();
-            up = right.cross(toCam).normalize();
+            double inv = 1.0 / dist;
+            tcx *= inv; tcy *= inv; tcz *= inv;
+            if (Math.abs(tcy) < 0.95) {
+                rx = -tcz; ry = 0.0; rz = tcx;
+            } else {
+                rx = 0.0; ry = tcz; rz = -tcy;
+            }
+            double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+            rx *= rInv; ry *= rInv; rz *= rInv;
+            ux = ry * tcz - rz * tcy;
+            uy = rz * tcx - rx * tcz;
+            uz = rx * tcy - ry * tcx;
+            circle = circle(segments);
             return true;
         }
 
@@ -187,12 +239,23 @@ public final class Distortion {
             double x = i / (double) rings;
             double r = x * radius;
             double inner = (1.0 - x) * (1.0 - x);
-            double a = Math.PI * 2.0 * j / segments;
+            int ci = j * 3;
+            double a = circle[ci];
+            double cosA = circle[ci + 1];
+            double sinA = circle[ci + 2];
             double at = bumpAt;
             if (rimWave > 0.0) at += rimWave * (Math.sin(4.0 * a + churnPhase * 0.9) + 0.5 * Math.sin(7.0 * a - churnPhase * 1.3));
-            double s = r * (1.0 + pinch * inner)
-                    + radius * ripple * Math.sin(Math.PI * 2.0 * (3.0 * x + ripplePhase)) * 4.0 * x * (1.0 - x)
-                    + radius * bump * Math.exp(-Math.pow((x - at) / bumpWidth, 2.0)) * (1.0 - Math.pow(x, 8.0));
+            double s = r * (1.0 + pinch * inner);
+            if (ripple != 0.0) {
+                s += radius * ripple * Math.sin(Math.PI * 2.0 * (3.0 * x + ripplePhase)) * 4.0 * x * (1.0 - x);
+            }
+            if (bump != 0.0) {
+                double bd = (x - at) / bumpWidth;
+                double x2 = x * x;
+                double x4 = x2 * x2;
+                double x8 = x4 * x4;
+                s += radius * bump * Math.exp(-(bd * bd)) * (1.0 - x8);
+            }
             double as = a + twist * inner;
             if (churn > 0.0) {
                 double env = 4.0 * x * (1.0 - x);
@@ -200,11 +263,20 @@ public final class Distortion {
                         + 0.4 * Math.sin(5.0 * a - churnPhase * 2.1 + 11.0 * x));
                 as += churn * 1.6 * env * Math.sin(2.0 * a - churnPhase * 1.7 + 8.0 * x);
             }
-            Vec3 p = anchor.add(right.scale(Math.cos(a) * r)).add(up.scale(Math.sin(a) * r));
-            Vec3 q = anchor.add(right.scale(Math.cos(as) * s)).add(up.scale(Math.sin(as) * s));
+            double cosAs = (as == a) ? cosA : Math.cos(as);
+            double sinAs = (as == a) ? sinA : Math.sin(as);
+            double ax = anchor.x, ay = anchor.y, az = anchor.z;
+            double pr = cosA * r, pu = sinA * r;
+            double qr = cosAs * s, qu = sinAs * s;
+            out[0] = ax + rx * pr + ux * pu;
+            out[1] = ay + ry * pr + uy * pu;
+            out[2] = az + rz * pr + uz * pu;
+            out[3] = ax + rx * qr + ux * qu;
+            out[4] = ay + ry * qr + uy * qu;
+            out[5] = az + rz * qr + uz * qu;
             // A soft rim: the refraction fades out over the outer quarter.
             float edge = (float) Mth.clamp((x - 0.75) / 0.25, 0.0, 1.0);
-            set(out, p, q, alpha * (1.0f - edge * edge * (3.0f - 2.0f * edge)));
+            out[6] = alpha * (1.0f - edge * edge * (3.0f - 2.0f * edge));
         }
     }
 
@@ -219,7 +291,7 @@ public final class Distortion {
         private final boolean whirl;
         private final float alpha;
         private final double seed;
-        private Vec3 right;
+        private double rx, rz;
 
         public Haze(Vec3 base, double width, double height, double amplitude, double phase, double waves,
                     boolean whirl, float alpha, double seed) {
@@ -250,7 +322,8 @@ public final class Distortion {
             double dz = cam.z - anchor.z;
             double h = Math.sqrt(dx * dx + dz * dz);
             if (h < width * 0.6 + 0.2 || alpha <= 0.004f || amplitude <= 1.0E-4) return false;
-            right = new Vec3(-dz / h, 0.0, dx / h);
+            rx = -dz / h;
+            rz = dx / h;
             return true;
         }
 
@@ -258,7 +331,10 @@ public final class Distortion {
         void point(int i, int j, double[] out) {
             double v = i / (double) rows();          // 0 bottom .. 1 top
             double u = j / (double) cols() * 2.0 - 1.0; // -1 .. 1 across
-            Vec3 p = anchor.add(right.scale(u * width * 0.5)).add(0.0, (v - 0.5) * height, 0.0);
+            double uSpan = u * width * 0.5;
+            double px = anchor.x + rx * uSpan;
+            double py = anchor.y + (v - 0.5) * height;
+            double pz = anchor.z + rz * uSpan;
             double env = (1.0 - u * u) * Math.sin(Math.PI * Math.min(1.0, v * 1.15));
             double dx;
             double dy;
@@ -271,23 +347,17 @@ public final class Distortion {
                 dx = amplitude * env * Math.sin(w + u * 2.1);
                 dy = amplitude * 0.4 * env * Math.sin(w * 0.7 + u * 3.3);
             }
-            Vec3 q = p.add(right.scale(dx)).add(0.0, dy, 0.0);
             float fu = (float) Mth.clamp((Math.abs(u) - 0.7) / 0.3, 0.0, 1.0);
             float fTop = (float) Mth.clamp((v - 0.75) / 0.25, 0.0, 1.0);
             float fBottom = (float) Mth.clamp(v / 0.08, 0.0, 1.0);
-            float a = alpha * (1.0f - fu * fu * (3.0f - 2.0f * fu)) * (1.0f - fTop * fTop * (3.0f - 2.0f * fTop)) * fBottom;
-            set(out, p, q, a);
+            out[0] = px;
+            out[1] = py;
+            out[2] = pz;
+            out[3] = px + rx * dx;
+            out[4] = py + dy;
+            out[5] = pz + rz * dx;
+            out[6] = alpha * (1.0f - fu * fu * (3.0f - 2.0f * fu)) * (1.0f - fTop * fTop * (3.0f - 2.0f * fTop)) * fBottom;
         }
-    }
-
-    private static void set(double[] out, Vec3 p, Vec3 q, float alpha) {
-        out[0] = p.x;
-        out[1] = p.y;
-        out[2] = p.z;
-        out[3] = q.x;
-        out[4] = q.y;
-        out[5] = q.z;
-        out[6] = alpha;
     }
 
     // ==== drawing ==================================================================================
@@ -301,33 +371,47 @@ public final class Distortion {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || !ModClientConfig.airDistortion()) return;
         Vec3 cam = event.getCamera().getPosition();
-        Vector3f look = event.getCamera().getLookVector();
+        Frustum frustum = event.getFrustum();
         long now = mc.level.getGameTime();
         float partial = event.getPartialTick();
 
-        List<Patch> patches = new ArrayList<>();
+        List<Patch> patches = PATCHES;
+        patches.clear();
         DistortionSources.collect(mc, patches, now, partial, cam);
         patches.removeIf(p -> {
             if (faygolover.zoneartifacts.client.ClientAnomalyCache.hiddenAt(p.anchor)) return true;
-            Vec3 to = p.anchor.subtract(cam);
-            if (to.lengthSqr() > MAX_DISTANCE * MAX_DISTANCE) return true;
-            // Behind the camera, all of it.
-            return to.x * look.x() + to.y * look.y() + to.z * look.z() < -p.size - 0.5;
+            double dx = p.anchor.x - cam.x;
+            double dy = p.anchor.y - cam.y;
+            double dz = p.anchor.z - cam.z;
+            if (dx * dx + dy * dy + dz * dz > MAX_DISTANCE * MAX_DISTANCE) return true;
+            if (frustum != null) {
+                double pad = p.size + 0.5;
+                if (!frustum.isVisible(new AABB(p.anchor.x - pad, p.anchor.y - pad, p.anchor.z - pad,
+                        p.anchor.x + pad, p.anchor.y + pad, p.anchor.z + pad))) return true;
+            }
+            return false;
         });
         if (patches.isEmpty()) return;
-        if (patches.size() > MAX_PATCHES) {
+        int limit = patches.size();
+        if (limit > MAX_PATCHES) {
             patches.sort(Comparator.comparingDouble(p -> p.anchor.distanceToSqr(cam)));
-            patches = patches.subList(0, MAX_PATCHES);
+            limit = MAX_PATCHES;
         }
-        List<Patch> ready = new ArrayList<>();
-        for (Patch p : patches) {
+        List<Patch> ready = READY;
+        ready.clear();
+        for (int i = 0; i < limit; i++) {
+            Patch p = patches.get(i);
             if (p.prepare(cam)) ready.add(p);
         }
+        patches.clear();
         if (ready.isEmpty()) return;
 
         Matrix4f pose = new Matrix4f(event.getPoseStack().last().pose());
         Matrix4f toScreen = new Matrix4f(RenderSystem.getProjectionMatrix()).mul(RenderSystem.getModelViewMatrix()).mul(pose);
-        if (!grab(mc)) return;
+        if (!grab(mc)) {
+            ready.clear();
+            return;
+        }
 
         RenderSystem.setShaderTexture(0, copy.getColorTextureId());
         RenderSystem.enableBlend();
@@ -347,6 +431,7 @@ public final class Distortion {
             for (Patch p : ready) {
                 drawPixel(buffer, pose, toScreen, cam, p);
             }
+            ready.clear();
             BufferUploader.drawWithShader(buffer.end());
             RenderSystem.depthMask(true);
             RenderSystem.enableCull();
@@ -356,6 +441,8 @@ public final class Distortion {
         RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
         BufferBuilder buffer = Tesselator.getInstance().getBuilder();
         buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+        List<Patch> split = SPLIT;
+        split.clear();
         for (Patch p : ready) {
             draw(buffer, pose, toScreen, cam, p, 0.0f, 0.0f, 1.0f);
             if (p.blur > 1.0E-4) {
@@ -366,9 +453,10 @@ public final class Distortion {
                 draw(buffer, pose, toScreen, cam, p, 0.0f, b, 0.3f);
                 draw(buffer, pose, toScreen, cam, p, 0.0f, -b, 0.3f);
             }
+            if (p.chroma > 1.0E-5) split.add(p);
         }
+        ready.clear();
         BufferUploader.drawWithShader(buffer.end());
-        List<Patch> split = ready.stream().filter(p -> p.chroma > 1.0E-5).toList();
         if (!split.isEmpty()) {
             // Red shifted one way, blue the other: only that channel is written each time.
             RenderSystem.colorMask(true, false, false, false);
@@ -380,6 +468,7 @@ public final class Distortion {
             for (Patch p : split) draw(buffer, pose, toScreen, cam, p, (float) -p.chroma, (float) (-p.chroma * 0.4), 1.0f);
             BufferUploader.drawWithShader(buffer.end());
             RenderSystem.colorMask(true, true, true, true);
+            split.clear();
         }
         RenderSystem.depthMask(true);
         RenderSystem.enableCull();
@@ -403,43 +492,47 @@ public final class Distortion {
                              float du, float dv, float alphaScale, float cr, float cg, float cb) {
         int rows = patch.rows();
         int cols = patch.cols();
-        float[][] px = new float[rows + 1][cols + 1];
-        float[][] py = new float[rows + 1][cols + 1];
-        float[][] pz = new float[rows + 1][cols + 1];
-        float[][] us = new float[rows + 1][cols + 1];
-        float[][] vs = new float[rows + 1][cols + 1];
-        float[][] as = new float[rows + 1][cols + 1];
-        double[] out = new double[7];
-        Vector4f tmp = new Vector4f();
+        int stride = cols + 1;
+        ensureBuffers((rows + 1) * stride);
+        double[] out = POINT_OUT;
+        Vector4f tmp = TMP_V4;
+        double camX = cam.x, camY = cam.y, camZ = cam.z;
         for (int i = 0; i <= rows; i++) {
+            int row = i * stride;
             for (int j = 0; j <= cols; j++) {
                 patch.point(i, j, out);
-                px[i][j] = (float) (out[0] - cam.x);
-                py[i][j] = (float) (out[1] - cam.y);
-                pz[i][j] = (float) (out[2] - cam.z);
-                tmp.set((float) (out[3] - cam.x), (float) (out[4] - cam.y), (float) (out[5] - cam.z), 1.0f);
+                int idx = row + j;
+                bufPx[idx] = (float) (out[0] - camX);
+                bufPy[idx] = (float) (out[1] - camY);
+                bufPz[idx] = (float) (out[2] - camZ);
+                tmp.set((float) (out[3] - camX), (float) (out[4] - camY), (float) (out[5] - camZ), 1.0f);
                 toScreen.transform(tmp);
                 float w = Math.max(1.0E-4f, tmp.w);
-                us[i][j] = tmp.x / w * 0.5f + 0.5f + du;
-                vs[i][j] = tmp.y / w * 0.5f + 0.5f + dv;
-                as[i][j] = (float) out[6] * alphaScale;
+                bufU[idx] = tmp.x / w * 0.5f + 0.5f + du;
+                bufV[idx] = tmp.y / w * 0.5f + 0.5f + dv;
+                bufA[idx] = (float) out[6] * alphaScale;
             }
         }
         for (int i = 0; i < rows; i++) {
+            int r0 = i * stride;
+            int r1 = (i + 1) * stride;
             for (int j = 0; j < cols; j++) {
-                if (as[i][j] <= 0.004f && as[i + 1][j] <= 0.004f && as[i + 1][j + 1] <= 0.004f && as[i][j + 1] <= 0.004f) continue;
-                vertex(buffer, pose, px, py, pz, us, vs, as, i, j, cr, cg, cb);
-                vertex(buffer, pose, px, py, pz, us, vs, as, i + 1, j, cr, cg, cb);
-                vertex(buffer, pose, px, py, pz, us, vs, as, i + 1, j + 1, cr, cg, cb);
-                vertex(buffer, pose, px, py, pz, us, vs, as, i, j + 1, cr, cg, cb);
+                int i00 = r0 + j;
+                int i10 = r1 + j;
+                int i11 = r1 + j + 1;
+                int i01 = r0 + j + 1;
+                if (bufA[i00] <= 0.004f && bufA[i10] <= 0.004f && bufA[i11] <= 0.004f && bufA[i01] <= 0.004f) continue;
+                vertex(buffer, pose, i00, cr, cg, cb);
+                vertex(buffer, pose, i10, cr, cg, cb);
+                vertex(buffer, pose, i11, cr, cg, cb);
+                vertex(buffer, pose, i01, cr, cg, cb);
             }
         }
     }
 
-    private static void vertex(BufferBuilder buffer, Matrix4f pose, float[][] px, float[][] py, float[][] pz,
-                               float[][] us, float[][] vs, float[][] as, int i, int j, float cr, float cg, float cb) {
-        buffer.vertex(pose, px[i][j], py[i][j], pz[i][j]).uv(us[i][j], vs[i][j])
-                .color(cr, cg, cb, as[i][j]).endVertex();
+    private static void vertex(BufferBuilder buffer, Matrix4f pose, int idx, float cr, float cg, float cb) {
+        buffer.vertex(pose, bufPx[idx], bufPy[idx], bufPz[idx]).uv(bufU[idx], bufV[idx])
+                .color(cr, cg, cb, bufA[idx]).endVertex();
     }
 
     /** Copies the main frame into {@link #copy} (alpha forced to 1), leaving the GL bindings as they were. */

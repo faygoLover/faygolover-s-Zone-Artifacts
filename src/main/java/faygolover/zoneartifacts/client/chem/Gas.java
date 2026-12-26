@@ -12,11 +12,12 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import faygolover.zoneartifacts.ZoneArtifacts;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
@@ -42,6 +43,40 @@ public final class Gas {
 
     private static final int MAX_PUFFS = 1500;
     private static final int SEGMENTS = 14;
+    private static final int HI_SEGMENTS = 10;
+
+    private static final double[] SEG_ANG = new double[SEGMENTS + 1];
+    private static final double[] SEG_COS = new double[SEGMENTS + 1];
+    private static final double[] SEG_SIN = new double[SEGMENTS + 1];
+    private static final double[] HI_COS = new double[HI_SEGMENTS + 1];
+    private static final double[] HI_SIN = new double[HI_SEGMENTS + 1];
+
+    static {
+        for (int i = 0; i <= SEGMENTS; i++) {
+            double t = Math.PI * 2.0 * i / SEGMENTS;
+            SEG_ANG[i] = t;
+            SEG_COS[i] = Math.cos(t);
+            SEG_SIN[i] = Math.sin(t);
+        }
+        for (int i = 0; i <= HI_SEGMENTS; i++) {
+            double t = Math.PI * 2.0 * i / HI_SEGMENTS;
+            HI_COS[i] = Math.cos(t);
+            HI_SIN[i] = Math.sin(t);
+        }
+    }
+
+    // Reusable scratch arrays for puff() / drop() (render thread only).
+    private static final double[] RIM_MX = new double[SEGMENTS + 1];
+    private static final double[] RIM_MY = new double[SEGMENTS + 1];
+    private static final double[] RIM_MZ = new double[SEGMENTS + 1];
+    private static final double[] RIM_OX = new double[SEGMENTS + 1];
+    private static final double[] RIM_OY = new double[SEGMENTS + 1];
+    private static final double[] RIM_OZ = new double[SEGMENTS + 1];
+    private static final double[] RIM_EX = new double[SEGMENTS + 1];
+    private static final double[] RIM_EY = new double[SEGMENTS + 1];
+    private static final double[] RIM_EZ = new double[SEGMENTS + 1];
+    private static final List<FramePuff> FRAME = new ArrayList<>(256);
+    private static final BlockPos.MutableBlockPos LIGHT_POS = new BlockPos.MutableBlockPos();
 
     /** One puff. Colours are RGB; {@code alpha} is its peak opacity. */
     public static final class Puff {
@@ -164,7 +199,8 @@ public final class Gas {
         long now = level.getGameTime();
         float time = (now % 72000L) + partial;
 
-        List<FramePuff> frame = new ArrayList<>();
+        List<FramePuff> frame = FRAME;
+        frame.clear();
         for (Consumer<List<FramePuff>> source : FRAME_SOURCES) source.accept(frame);
         for (Puff p : PUFFS) {
             float age = (now - p.born + partial) / (float) p.life;
@@ -178,9 +214,19 @@ public final class Gas {
         if (frame.isEmpty()) return;
 
         Vec3 cam = event.getCamera().getPosition();
-        net.minecraft.client.renderer.culling.Frustum frustum = event.getFrustum();
-        frame.removeIf(f -> faygolover.zoneartifacts.client.ClientAnomalyCache.hiddenAt(f.pos()) || (frustum != null && !frustum.isVisible(
-                new net.minecraft.world.phys.AABB(f.pos(), f.pos()).inflate(f.radius() * 1.5 + 0.5))));
+        Frustum frustum = event.getFrustum();
+        frame.removeIf(f -> {
+            Vec3 pos = f.pos();
+            if (faygolover.zoneartifacts.client.ClientAnomalyCache.hiddenAt(pos)) return true;
+            if (frustum != null) {
+                double pad = f.radius() * 1.5 + 0.5;
+                if (!frustum.isVisible(new AABB(pos.x - pad, pos.y - pad, pos.z - pad, pos.x + pad, pos.y + pad, pos.z + pad))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        if (frame.isEmpty()) return;
         frame.sort(Comparator.comparingDouble((FramePuff f) -> f.pos().distanceToSqr(cam)).reversed());
 
         PoseStack poseStack = lateStagePose(event);
@@ -199,19 +245,21 @@ public final class Gas {
         for (FramePuff f : frame) {
             if (f.alpha() <= 0.004f || f.radius() < 0.01) continue;
             if (f.liquid()) {
-                drop(buffer, m, f, cam, Math.max(0.6f, light(level, f.pos(), skyDarken)), time);
+                drop(buffer, m, f, cam, Math.max(0.6f, light(level, f.pos(), partial)), time);
                 continue;
             }
-            FramePuff g = f;
+            float alpha = f.alpha();
             if (f.dayFade()) {
                 // Hard to see by day: fades the more daylight falls on it.
-                int packed = LevelRenderer.getLightColor(level, BlockPos.containing(f.pos()));
+                Vec3 pos = f.pos();
+                int packed = LevelRenderer.getLightColor(level, LIGHT_POS.set(Mth.floor(pos.x), Mth.floor(pos.y), Mth.floor(pos.z)));
                 float day = LightTexture.sky(packed) / 15.0f * skyDarken;
-                g = new FramePuff(f.pos(), f.radius(), f.alpha() * (1.0f - 0.7f * day), f.inner(), f.outer(), f.seed(), false, f.minLight(), true);
-                if (g.alpha() <= 0.004f) continue;
+                alpha *= (1.0f - 0.7f * day);
+                if (alpha <= 0.004f) continue;
             }
-            puff(buffer, m, g, cam, Math.max(f.minLight(), light(level, f.pos(), skyDarken)), time);
+            puff(buffer, m, f, alpha, cam, Math.max(f.minLight(), light(level, f.pos(), partial)), time);
         }
+        frame.clear();
         BufferUploader.drawWithShader(buffer.end());
         RenderSystem.depthMask(true);
         RenderSystem.enableCull();
@@ -231,46 +279,75 @@ public final class Gas {
     }
 
     /** 0.15..1: the world's light where the puff is (gas doesn't glow). */
-    private static float light(ClientLevel level, Vec3 p, float skyDarken) {
-        int packed = LevelRenderer.getLightColor(level, BlockPos.containing(p));
-        float block = LightTexture.block(packed) / 15.0f;
-        return faygolover.zoneartifacts.client.ZoneLight.at(level, p, Minecraft.getInstance().getFrameTime());
+    private static float light(ClientLevel level, Vec3 p, float partial) {
+        return faygolover.zoneartifacts.client.ZoneLight.at(level, p, partial);
     }
 
     /** A camera-facing ragged disc: dense middle, a ring at 55 %, a soft torn rim. */
-    private static void puff(BufferBuilder buffer, Matrix4f m, FramePuff f, Vec3 cam, float light, float time) {
+    private static void puff(BufferBuilder buffer, Matrix4f m, FramePuff f, float alpha, Vec3 cam, float light, float time) {
         Vec3 c = f.pos();
-        Vec3 toCam = cam.subtract(c);
-        if (toCam.lengthSqr() < 1.0E-6) return;
-        toCam = toCam.normalize();
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
-        int a0 = (int) (255 * Mth.clamp(f.alpha(), 0.0f, 1.0f));
+        double cx = c.x, cy = c.y, cz = c.z;
+        double tcx = cam.x - cx, tcy = cam.y - cy, tcz = cam.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-6) return;
+        double invLen = 1.0 / Math.sqrt(len2);
+        tcx *= invLen; tcy *= invLen; tcz *= invLen;
+
+        // right = normalize(toCam x up)
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
+        }
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        // upOnPlane = right x toCam (already unit length since right ⊥ toCam and both unit)
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
+
+        int a0 = (int) (255 * Mth.clamp(alpha, 0.0f, 1.0f));
         int a1 = (int) (a0 * 0.8f);
         int in = shade(f.inner(), light);
         int mid = shade(mix(f.inner(), f.outer(), 0.5f), light);
         int out = shade(f.outer(), light);
+        int inR = (in >> 16) & 0xFF, inG = (in >> 8) & 0xFF, inB = in & 0xFF;
+        int midR = (mid >> 16) & 0xFF, midG = (mid >> 8) & 0xFF, midB = mid & 0xFF;
+        int outR = (out >> 16) & 0xFF, outG = (out >> 8) & 0xFF, outB = out & 0xFF;
+
         double r = f.radius();
+        float seed = f.seed();
+        for (int i = 0; i <= SEGMENTS; i++) {
+            double w = rim(SEG_ANG[i], seed, time);
+            double dx = rx * SEG_COS[i] + ux * SEG_SIN[i];
+            double dy = ry * SEG_COS[i] + uy * SEG_SIN[i];
+            double dz = rz * SEG_COS[i] + uz * SEG_SIN[i];
+            double rm = r * 0.55 * w;
+            double ro = r * w;
+            RIM_MX[i] = cx + dx * rm;
+            RIM_MY[i] = cy + dy * rm;
+            RIM_MZ[i] = cz + dz * rm;
+            RIM_OX[i] = cx + dx * ro;
+            RIM_OY[i] = cy + dy * ro;
+            RIM_OZ[i] = cz + dz * ro;
+        }
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        // Inner fan: 2 slices per quad.
+        for (int i = 0; i < SEGMENTS; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            buffer.vertex(m, fcx, fcy, fcz).color(inR, inG, inB, a0).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i], (float) RIM_MY[i], (float) RIM_MZ[i]).color(midR, midG, midB, a1).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i1], (float) RIM_MY[i1], (float) RIM_MZ[i1]).color(midR, midG, midB, a1).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i2], (float) RIM_MY[i2], (float) RIM_MZ[i2]).color(midR, midG, midB, a1).endVertex();
+        }
+        // Outer ring: 1 quad per slice.
         for (int i = 0; i < SEGMENTS; i++) {
-            double t0 = Math.PI * 2.0 * i / SEGMENTS;
-            double t1 = Math.PI * 2.0 * (i + 1) / SEGMENTS;
-            double w0 = rim(t0, f.seed(), time);
-            double w1 = rim(t1, f.seed(), time);
-            Vec3 d0 = right.scale(Math.cos(t0)).add(upOnPlane.scale(Math.sin(t0)));
-            Vec3 d1 = right.scale(Math.cos(t1)).add(upOnPlane.scale(Math.sin(t1)));
-            Vec3 m0 = c.add(d0.scale(r * 0.55 * w0));
-            Vec3 m1 = c.add(d1.scale(r * 0.55 * w1));
-            Vec3 o0 = c.add(d0.scale(r * w0));
-            Vec3 o1 = c.add(d1.scale(r * w1));
-            put(buffer, m, c, in, a0);
-            put(buffer, m, m0, mid, a1);
-            put(buffer, m, m1, mid, a1);
-            put(buffer, m, m1, mid, a1);
-            put(buffer, m, m0, mid, a1);
-            put(buffer, m, o0, out, 0);
-            put(buffer, m, o1, out, 0);
-            put(buffer, m, m1, mid, a1);
+            int i1 = i + 1;
+            buffer.vertex(m, (float) RIM_MX[i], (float) RIM_MY[i], (float) RIM_MZ[i]).color(midR, midG, midB, a1).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i], (float) RIM_OY[i], (float) RIM_OZ[i]).color(outR, outG, outB, 0).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i1], (float) RIM_OY[i1], (float) RIM_OZ[i1]).color(outR, outG, outB, 0).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i1], (float) RIM_MY[i1], (float) RIM_MZ[i1]).color(midR, midG, midB, a1).endVertex();
         }
     }
 
@@ -281,60 +358,99 @@ public final class Gas {
      */
     private static void drop(BufferBuilder buffer, Matrix4f m, FramePuff f, Vec3 cam, float light, float time) {
         Vec3 c = f.pos();
-        Vec3 toCam = cam.subtract(c);
-        if (toCam.lengthSqr() < 1.0E-6) return;
-        toCam = toCam.normalize();
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
+        double cx = c.x, cy = c.y, cz = c.z;
+        double tcx = cam.x - cx, tcy = cam.y - cy, tcz = cam.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-6) return;
+        double invLen = 1.0 / Math.sqrt(len2);
+        tcx *= invLen; tcy *= invLen; tcz *= invLen;
+
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
+        }
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
+
         float a = 255 * Mth.clamp(f.alpha(), 0.0f, 1.0f);
         int core = shade(f.inner(), light);
-        // The rim only a little darker than the middle — a dark outline made it a cartoon.
         int rim = shade(mix(f.inner(), f.outer(), 0.45f), light * 0.92f);
+        int coreR = (core >> 16) & 0xFF, coreG = (core >> 8) & 0xFF, coreB = core & 0xFF;
+        int rimR = (rim >> 16) & 0xFF, rimG = (rim >> 8) & 0xFF, rimB = rim & 0xFF;
+
         double r = f.radius();
-        Vec3 front = c.add(toCam.scale(r * 0.02));
-        for (int i = 0; i < SEGMENTS; i++) {
-            double t0 = Math.PI * 2.0 * i / SEGMENTS;
-            double t1 = Math.PI * 2.0 * (i + 1) / SEGMENTS;
-            double w0 = wobble(t0, f.seed(), time);
-            double w1 = wobble(t1, f.seed(), time);
-            Vec3 d0 = right.scale(Math.cos(t0)).add(upOnPlane.scale(Math.sin(t0)));
-            Vec3 d1 = right.scale(Math.cos(t1)).add(upOnPlane.scale(Math.sin(t1)));
-            Vec3 m0 = front.add(d0.scale(r * 0.55 * w0));
-            Vec3 m1 = front.add(d1.scale(r * 0.55 * w1));
-            Vec3 o0 = front.add(d0.scale(r * 0.92 * w0));
-            Vec3 o1 = front.add(d1.scale(r * 0.92 * w1));
-            Vec3 e0 = front.add(d0.scale(r * w0 * 1.3));
-            Vec3 e1 = front.add(d1.scale(r * w1 * 1.3));
-            int aMid = (int) (a * 0.78f);
-            int aIn = (int) (a * 0.85f);
-            int aRim = (int) (a * 0.93f);
-            put(buffer, m, front, core, aMid);
-            put(buffer, m, m0, core, aIn);
-            put(buffer, m, m1, core, aIn);
-            put(buffer, m, m1, core, aIn);
-            put(buffer, m, m0, core, aIn);
-            put(buffer, m, o0, rim, aRim);
-            put(buffer, m, o1, rim, aRim);
-            put(buffer, m, m1, core, aIn);
-            put(buffer, m, o0, rim, aRim);
-            put(buffer, m, e0, rim, 0);
-            put(buffer, m, e1, rim, 0);
-            put(buffer, m, o1, rim, aRim);
+        double fx = cx + tcx * (r * 0.02);
+        double fy = cy + tcy * (r * 0.02);
+        double fz = cz + tcz * (r * 0.02);
+        float seed = f.seed();
+        for (int i = 0; i <= SEGMENTS; i++) {
+            double w = wobble(SEG_ANG[i], seed, time);
+            double dx = rx * SEG_COS[i] + ux * SEG_SIN[i];
+            double dy = ry * SEG_COS[i] + uy * SEG_SIN[i];
+            double dz = rz * SEG_COS[i] + uz * SEG_SIN[i];
+            double rm = r * 0.55 * w;
+            double ro = r * 0.92 * w;
+            double re = r * 1.3 * w;
+            RIM_MX[i] = fx + dx * rm;
+            RIM_MY[i] = fy + dy * rm;
+            RIM_MZ[i] = fz + dz * rm;
+            RIM_OX[i] = fx + dx * ro;
+            RIM_OY[i] = fy + dy * ro;
+            RIM_OZ[i] = fz + dz * ro;
+            RIM_EX[i] = fx + dx * re;
+            RIM_EY[i] = fy + dy * re;
+            RIM_EZ[i] = fz + dz * re;
         }
-        // A faint, soft gloss.
-        Vec3 hc = front.add(toCam.scale(r * 0.01)).add(right.scale(-r * 0.3)).add(upOnPlane.scale(r * 0.32));
+        int aMid = (int) (a * 0.78f);
+        int aIn = (int) (a * 0.85f);
+        int aRim = (int) (a * 0.93f);
+        float ffx = (float) fx, ffy = (float) fy, ffz = (float) fz;
+        // Inner fan: 2 slices per quad.
+        for (int i = 0; i < SEGMENTS; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            buffer.vertex(m, ffx, ffy, ffz).color(coreR, coreG, coreB, aMid).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i], (float) RIM_MY[i], (float) RIM_MZ[i]).color(coreR, coreG, coreB, aIn).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i1], (float) RIM_MY[i1], (float) RIM_MZ[i1]).color(coreR, coreG, coreB, aIn).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i2], (float) RIM_MY[i2], (float) RIM_MZ[i2]).color(coreR, coreG, coreB, aIn).endVertex();
+        }
+        for (int i = 0; i < SEGMENTS; i++) {
+            int i1 = i + 1;
+            buffer.vertex(m, (float) RIM_MX[i], (float) RIM_MY[i], (float) RIM_MZ[i]).color(coreR, coreG, coreB, aIn).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i], (float) RIM_OY[i], (float) RIM_OZ[i]).color(rimR, rimG, rimB, aRim).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i1], (float) RIM_OY[i1], (float) RIM_OZ[i1]).color(rimR, rimG, rimB, aRim).endVertex();
+            buffer.vertex(m, (float) RIM_MX[i1], (float) RIM_MY[i1], (float) RIM_MZ[i1]).color(coreR, coreG, coreB, aIn).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i], (float) RIM_OY[i], (float) RIM_OZ[i]).color(rimR, rimG, rimB, aRim).endVertex();
+            buffer.vertex(m, (float) RIM_EX[i], (float) RIM_EY[i], (float) RIM_EZ[i]).color(rimR, rimG, rimB, 0).endVertex();
+            buffer.vertex(m, (float) RIM_EX[i1], (float) RIM_EY[i1], (float) RIM_EZ[i1]).color(rimR, rimG, rimB, 0).endVertex();
+            buffer.vertex(m, (float) RIM_OX[i1], (float) RIM_OY[i1], (float) RIM_OZ[i1]).color(rimR, rimG, rimB, aRim).endVertex();
+        }
+        // A faint, soft gloss (2 slices per quad).
+        double hcx = fx + tcx * (r * 0.01) - rx * (r * 0.3) + ux * (r * 0.32);
+        double hcy = fy + tcy * (r * 0.01) - ry * (r * 0.3) + uy * (r * 0.32);
+        double hcz = fz + tcz * (r * 0.01) - rz * (r * 0.3) + uz * (r * 0.32);
         double hr = r * 0.17;
+        double hrx = hr * 1.3;
         int hi = shade(0xF2FFD8, Math.min(1.0f, light + 0.2f));
-        for (int i = 0; i < 10; i++) {
-            double t0 = Math.PI * 2.0 * i / 10;
-            double t1 = Math.PI * 2.0 * (i + 1) / 10;
-            Vec3 p0 = hc.add(right.scale(Math.cos(t0) * hr * 1.3)).add(upOnPlane.scale(Math.sin(t0) * hr));
-            Vec3 p1 = hc.add(right.scale(Math.cos(t1) * hr * 1.3)).add(upOnPlane.scale(Math.sin(t1) * hr));
-            put(buffer, m, hc, hi, (int) (a * 0.3f));
-            put(buffer, m, p0, hi, 0);
-            put(buffer, m, p1, hi, 0);
-            put(buffer, m, p1, hi, 0);
+        int hiR = (hi >> 16) & 0xFF, hiG = (hi >> 8) & 0xFF, hiB = hi & 0xFF;
+        int hiA = (int) (a * 0.3f);
+        float fhcx = (float) hcx, fhcy = (float) hcy, fhcz = (float) hcz;
+        for (int i = 0; i < HI_SEGMENTS; i += 2) {
+            int i1 = i + 1, i2 = i + 2;
+            buffer.vertex(m, fhcx, fhcy, fhcz).color(hiR, hiG, hiB, hiA).endVertex();
+            buffer.vertex(m, (float) (hcx + rx * (HI_COS[i] * hrx) + ux * (HI_SIN[i] * hr)),
+                    (float) (hcy + ry * (HI_COS[i] * hrx) + uy * (HI_SIN[i] * hr)),
+                    (float) (hcz + rz * (HI_COS[i] * hrx) + uz * (HI_SIN[i] * hr))).color(hiR, hiG, hiB, 0).endVertex();
+            buffer.vertex(m, (float) (hcx + rx * (HI_COS[i1] * hrx) + ux * (HI_SIN[i1] * hr)),
+                    (float) (hcy + ry * (HI_COS[i1] * hrx) + uy * (HI_SIN[i1] * hr)),
+                    (float) (hcz + rz * (HI_COS[i1] * hrx) + uz * (HI_SIN[i1] * hr))).color(hiR, hiG, hiB, 0).endVertex();
+            buffer.vertex(m, (float) (hcx + rx * (HI_COS[i2] * hrx) + ux * (HI_SIN[i2] * hr)),
+                    (float) (hcy + ry * (HI_COS[i2] * hrx) + uy * (HI_SIN[i2] * hr)),
+                    (float) (hcz + rz * (HI_COS[i2] * hrx) + uz * (HI_SIN[i2] * hr))).color(hiR, hiG, hiB, 0).endVertex();
         }
     }
 

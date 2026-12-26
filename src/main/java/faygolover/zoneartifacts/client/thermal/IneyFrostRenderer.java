@@ -4,10 +4,12 @@ import faygolover.flrender.render.LatePass;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import faygolover.zoneartifacts.ZoneArtifacts;
+import faygolover.zoneartifacts.anomaly.AnomalyGeometry;
 import faygolover.zoneartifacts.client.GlowRenderType;
 import faygolover.zoneartifacts.config.ModClientConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
@@ -68,6 +70,7 @@ public final class IneyFrostRenderer {
         float partial = event.getPartialTick();
         float time = (mc.level.getGameTime() % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
 
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
@@ -79,7 +82,7 @@ public final class IneyFrostRenderer {
         Map<ThermalClientHandler.Key, Cache> used = new HashMap<>();
         for (Map.Entry<ThermalClientHandler.Key, ThermalClientHandler.State> e : ThermalClientHandler.states()) {
             ThermalClientHandler.State state = e.getValue();
-            if (e.getValue().entry() != null && !e.getValue().entry().visible()) continue;
+            if (state.entry() != null && !state.entry().visible()) continue;
             if (state.isZharka() || state.faces().isEmpty()) continue;
 
             Cache cache = CACHES.get(e.getKey());
@@ -87,6 +90,7 @@ public final class IneyFrostRenderer {
                 cache = build(state);
             }
             used.put(e.getKey(), cache);
+            if (frustum != null && state.entry() != null && !frustum.isVisible(AnomalyGeometry.box(state.entry()).inflate(1.0))) continue;
 
             float activity = state.activity(partial);
             int count = perFace(ModClientConfig.effective(state.entry().intensity()));
@@ -134,24 +138,33 @@ public final class IneyFrostRenderer {
 
     /** Three thin rhombi at 60° to each other (a six-pointed star) and a small bright core. */
     private static void drawCrystal(Matrix4f matrix, VertexConsumer buffer, Crystal c, int alpha) {
+        double cx = c.center().x, cy = c.center().y, cz = c.center().z;
+        double nx = c.normal().x, ny = c.normal().y, nz = c.normal().z;
+        double tx = c.t().x, ty = c.t().y, tz = c.t().z;
+        double bx = c.b().x, by = c.b().y, bz = c.b().z;
+        float sz = c.size();
+        float eScale = sz * 0.14f;
         for (int k = 0; k < 3; k++) {
             float angle = c.rotation() + k * (float) (Math.PI / 3.0);
-            Vec3 d = c.t().scale(Mth.cos(angle)).add(c.b().scale(Mth.sin(angle)));
-            Vec3 e = c.normal().cross(d);
-            rhombus(matrix, buffer, c.center(), d.scale(c.size()), e.scale(c.size() * 0.14), alpha);
+            float cs = Mth.cos(angle), sn = Mth.sin(angle);
+            double dx = tx * cs + bx * sn;
+            double dy = ty * cs + by * sn;
+            double dz = tz * cs + bz * sn;
+            double ex = ny * dz - nz * dy;
+            double ey = nz * dx - nx * dz;
+            double ez = nx * dy - ny * dx;
+            rhombus(matrix, buffer, cx, cy, cz, dx * sz, dy * sz, dz * sz, ex * eScale, ey * eScale, ez * eScale, alpha);
         }
-        rhombus(matrix, buffer, c.center(), c.t().scale(c.size() * 0.3), c.b().scale(c.size() * 0.3), Math.min(255, alpha + 40));
+        double core = sz * 0.3;
+        rhombus(matrix, buffer, cx, cy, cz, tx * core, ty * core, tz * core, bx * core, by * core, bz * core, Math.min(255, alpha + 40));
     }
 
     /** Rhombus with half-diagonals {@code d} and {@code e}; CCW seen from {@code d × e}. */
-    private static void rhombus(Matrix4f matrix, VertexConsumer buffer, Vec3 c, Vec3 d, Vec3 e, int alpha) {
-        vertex(matrix, buffer, c.subtract(d), alpha);
-        vertex(matrix, buffer, c.subtract(e), alpha);
-        vertex(matrix, buffer, c.add(d), alpha);
-        vertex(matrix, buffer, c.add(e), alpha);
-    }
-
-    private static void vertex(Matrix4f matrix, VertexConsumer buffer, Vec3 p, int alpha) {
-        buffer.vertex(matrix, (float) p.x, (float) p.y, (float) p.z).color(R, G, B, alpha).endVertex();
+    private static void rhombus(Matrix4f matrix, VertexConsumer buffer, double cx, double cy, double cz,
+                                double dx, double dy, double dz, double ex, double ey, double ez, int alpha) {
+        buffer.vertex(matrix, (float) (cx - dx), (float) (cy - dy), (float) (cz - dz)).color(R, G, B, alpha).endVertex();
+        buffer.vertex(matrix, (float) (cx - ex), (float) (cy - ey), (float) (cz - ez)).color(R, G, B, alpha).endVertex();
+        buffer.vertex(matrix, (float) (cx + dx), (float) (cy + dy), (float) (cz + dz)).color(R, G, B, alpha).endVertex();
+        buffer.vertex(matrix, (float) (cx + ex), (float) (cy + ey), (float) (cz + ez)).color(R, G, B, alpha).endVertex();
     }
 }

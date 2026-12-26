@@ -26,6 +26,7 @@ final class ScreenFog {
 
     @Nullable
     private static TextureTarget layer;
+    private static final Matrix4f INV_PROJ = new Matrix4f();
 
     private ScreenFog() {
     }
@@ -47,7 +48,7 @@ final class ScreenFog {
         layer.clear(Minecraft.ON_OSX);
         float[] c = ZaShaders.fogColor();
         shader.setSampler("DepthSampler", main.getDepthTextureId());
-        shader.safeGetUniform("InvProjMat").set(new Matrix4f(projection).invert());
+        shader.safeGetUniform("InvProjMat").set(INV_PROJ.set(projection).invert());
         shader.safeGetUniform("ZaFogStart").set(ZaShaders.fogStart());
         shader.safeGetUniform("ZaFogEnd").set(ZaShaders.fogEnd());
         shader.safeGetUniform("ZaFogColor").set(c[0], c[1], c[2], 1.0f);

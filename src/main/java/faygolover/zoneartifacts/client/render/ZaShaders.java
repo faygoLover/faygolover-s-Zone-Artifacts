@@ -132,27 +132,28 @@ public final class ZaShaders {
         return halo;
     }
 
-    /** Our shaders that read the frame (za_scene.glsl): the soft and glow ones, and those added later. */
-    private static ShaderInstance[] sceneReaders() {
-        return new ShaderInstance[]{soft, glow, halo, smoke, film, puff};
-    }
-
     /**
      * What our shaders know of the frame this time round: the packed depth ({@code depthTexture}, 0 for
      * none), the world's inverse projection, the screen size, how far soft edges melt ({@code soft}, 0 =
      * off) and the dithering ({@code dither}, in 1/255 steps; 0 = off).
      */
     static void syncScene(int depthTexture, org.joml.Matrix4f invProjection, int width, int height, float soft, float dither) {
-        for (ShaderInstance shader : sceneReaders()) {
-            if (shader == null) continue;
-            if (depthTexture != 0) shader.setSampler("ZaDepth", depthTexture);
-            shader.safeGetUniform("ZaInvProj").set(invProjection);
-            shader.safeGetUniform("ZaScreen").set((float) width, (float) height);
-            // Soft edges only for what hangs in the air; puddles, cracks and glows on surfaces stay as they are.
-            boolean airborne = shader == puff || shader == halo || shader == film;
-            shader.safeGetUniform("ZaSoft").set(depthTexture != 0 && airborne ? soft : 0.0f);
-            shader.safeGetUniform("ZaDither").set(dither);
-        }
+        syncSceneOne(ZaShaders.soft, depthTexture, invProjection, width, height, 0.0f, dither);
+        syncSceneOne(ZaShaders.glow, depthTexture, invProjection, width, height, 0.0f, dither);
+        syncSceneOne(ZaShaders.halo, depthTexture, invProjection, width, height, depthTexture != 0 ? soft : 0.0f, dither);
+        syncSceneOne(ZaShaders.smoke, depthTexture, invProjection, width, height, 0.0f, dither);
+        syncSceneOne(ZaShaders.film, depthTexture, invProjection, width, height, depthTexture != 0 ? soft : 0.0f, dither);
+        syncSceneOne(ZaShaders.puff, depthTexture, invProjection, width, height, depthTexture != 0 ? soft : 0.0f, dither);
+    }
+
+    private static void syncSceneOne(@Nullable ShaderInstance shader, int depthTexture, org.joml.Matrix4f invProjection,
+                                     int width, int height, float softRange, float dither) {
+        if (shader == null) return;
+        if (depthTexture != 0) shader.setSampler("ZaDepth", depthTexture);
+        shader.safeGetUniform("ZaInvProj").set(invProjection);
+        shader.safeGetUniform("ZaScreen").set((float) width, (float) height);
+        shader.safeGetUniform("ZaSoft").set(softRange);
+        shader.safeGetUniform("ZaDither").set(dither);
     }
 
     /** Refraction per pixel (the air distortion at MEDIUM quality and up). Null until loaded. */
@@ -215,12 +216,18 @@ public final class ZaShaders {
         fogStart = start;
         fogEnd = end;
         System.arraycopy(color, 0, FOG_COLOR, 0, 4);
-        for (ShaderInstance shader : new ShaderInstance[]{soft, glow, halo, film, puff}) {
-            if (shader == null) continue;
-            shader.safeGetUniform("ZaFogStart").set(start);
-            shader.safeGetUniform("ZaFogEnd").set(end);
-            shader.safeGetUniform("ZaFogColor").set(color[0], color[1], color[2], color[3]);
-        }
+        syncFogOne(soft, start, end, color);
+        syncFogOne(glow, start, end, color);
+        syncFogOne(halo, start, end, color);
+        syncFogOne(film, start, end, color);
+        syncFogOne(puff, start, end, color);
+    }
+
+    private static void syncFogOne(@Nullable ShaderInstance shader, float start, float end, float[] color) {
+        if (shader == null) return;
+        shader.safeGetUniform("ZaFogStart").set(start);
+        shader.safeGetUniform("ZaFogEnd").set(end);
+        shader.safeGetUniform("ZaFogColor").set(color[0], color[1], color[2], color[3]);
     }
 
     /** Position + colour, alpha-blended, fogged towards the fog colour. */

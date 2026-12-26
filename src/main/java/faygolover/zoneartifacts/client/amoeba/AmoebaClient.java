@@ -22,9 +22,7 @@ import faygolover.zoneartifacts.network.SyncAnomaliesPacket;
 import faygolover.zoneartifacts.registry.ModParticles;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
@@ -60,6 +58,25 @@ public final class AmoebaClient {
     private static final int RINGS = 10;
     private static final int SEGMENTS = 28;
     private static final RandomSource RANDOM = RandomSource.create();
+
+    private static final double[] SEG_PHI = new double[SEGMENTS + 1];
+    private static final double[] SEG_COS = new double[SEGMENTS + 1];
+    private static final double[] SEG_SIN = new double[SEGMENTS + 1];
+    private static final int GRID_SIZE = (RINGS + 1) * (SEGMENTS + 1);
+    private static final double[] PX = new double[GRID_SIZE];
+    private static final double[] PY = new double[GRID_SIZE];
+    private static final double[] PZ = new double[GRID_SIZE];
+    private static final int[] COL = new int[GRID_SIZE];
+    private static final int[] ALPHA = new int[GRID_SIZE];
+
+    static {
+        for (int j = 0; j <= SEGMENTS; j++) {
+            double phi = Math.PI * 2.0 * j / SEGMENTS;
+            SEG_PHI[j] = phi;
+            SEG_COS[j] = Math.cos(phi);
+            SEG_SIN[j] = Math.sin(phi);
+        }
+    }
 
     private static final int GEL = 0x6F8A3A;
     private static final int GEL_LIGHT = 0xA3B862;
@@ -158,6 +175,11 @@ public final class AmoebaClient {
         STATES.keySet().removeIf(pos -> !seen.contains(pos));
     }
 
+    /** All it can take up: the ground it lies on may be a few blocks under the zone. */
+    private static AABB bounds(State state) {
+        return AnomalyGeometry.box(state.entry).inflate(1.5).expandTowards(0.0, -4.0, 0.0);
+    }
+
     private static Vec3 base(State state) {
         AABB zone = AnomalyGeometry.box(state.entry);
         Vec3 c = zone.getCenter();
@@ -197,11 +219,19 @@ public final class AmoebaClient {
         long now = level.getGameTime();
         float time = (now % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
+        boolean anyVisible = false;
+        for (State state : STATES.values()) {
+            if (!state.entry.visible()) continue;
+            if (frustum != null && !frustum.isVisible(bounds(state))) continue;
+            anyVisible = true;
+            break;
+        }
+        if (!anyVisible) return;
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
         Matrix4f m = poseStack.last().pose();
-        float skyDarken = level.getSkyDarken(partial);
 
         RenderSystem.setShader(ZaShaders::soft);
         RenderSystem.enableBlend();
@@ -216,9 +246,10 @@ public final class AmoebaClient {
         buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
         for (State state : STATES.values()) {
             if (!state.entry.visible()) continue;
+            if (frustum != null && !frustum.isVisible(bounds(state))) continue;
             Vec3 base = base(state);
             jelly(buffer, m, state, base, phase(state, now, partial), regrow(state, now, partial), vivid(state, now, partial),
-                    light(level, base.add(0, 0.5, 0), skyDarken), time);
+                    light(level, base.add(0, 0.5, 0), partial), time);
         }
         BufferUploader.drawWithShader(buffer.end());
 
@@ -228,10 +259,8 @@ public final class AmoebaClient {
         poseStack.popPose();
     }
 
-    private static float light(ClientLevel level, Vec3 p, float skyDarken) {
-        int packed = LevelRenderer.getLightColor(level, BlockPos.containing(p));
-        float block = LightTexture.block(packed) / 15.0f;
-        return faygolover.zoneartifacts.client.ZoneLight.at(level, p, Minecraft.getInstance().getFrameTime());
+    private static float light(ClientLevel level, Vec3 p, float partial) {
+        return faygolover.zoneartifacts.client.ZoneLight.at(level, p, partial);
     }
 
     private static void jelly(BufferBuilder buffer, Matrix4f m, State state, Vec3 base, float t, float regrow,
@@ -254,65 +283,88 @@ public final class AmoebaClient {
         double quiver = 0.05 + 0.07 * g3;
         double speed = 0.13;
         double shiver = 0.025 * g3 * g3 * g3;
-        Vec3[][] p = new Vec3[RINGS + 1][SEGMENTS + 1];
-        int[][] col = new int[RINGS + 1][SEGMENTS + 1];
-        int[][] alpha = new int[RINGS + 1][SEGMENTS + 1];
+        double pulse = 1.0 + (0.03 + 0.04 * g3) * Math.sin(time * 0.1 + s0);
+        int stride = SEGMENTS + 1;
+        double bx = base.x, by = base.y, bz = base.z;
         for (int i = 0; i <= RINGS; i++) {
             double rho = i / (double) RINGS;
             double theta = rho * thetaMax;
+            double sinTheta = Math.sin(theta);
+            double cosTheta = Math.cos(theta);
+            double hP = 0.035 * (1.0 - rho * rho) + 0.008 * Math.sin(rho * 9.0 - time * 0.12 + s0) * (1.0 - rho);
+            double hD = centerY + radius * cosTheta * pulse;
+            double h = Mth.lerp(g1, hP, hD) + 0.012;
+            float shade = light * (0.78f + 0.22f * (float) Math.cos(Math.min(theta, Math.PI * 0.5) * g1));
+            float a = (float) Mth.lerp(g1, 0.78 - 0.45 * rho * rho, 0.84 - 0.1 * rho) * (0.7f + 0.3f * vivid);
+            if (!rising) a *= 0.4f + 0.6f * regrow;
+            int alphaInt = (int) (255 * a);
+            int row = i * stride;
             for (int j = 0; j <= SEGMENTS; j++) {
-                double phi = Math.PI * 2.0 * j / SEGMENTS;
+                double phi = SEG_PHI[j];
                 double edge = 0.84 + 0.1 * Math.sin(phi * 3.0 + s0) + 0.06 * Math.sin(phi * 5.0 - s0 * 1.3 + time * 0.01);
                 double rP = rho * puddle * edge;
-                double hP = 0.035 * (1.0 - rho * rho) + 0.008 * Math.sin(rho * 9.0 - time * 0.12 + s0) * (1.0 - rho);
                 double wobble = 1.0 + quiver * Math.sin(phi * 3.0 + time * speed + s0) + quiver * 0.7 * Math.sin(phi * 5.0 - time * speed * 0.8 + theta * 4.0)
                         + shiver * Math.sin(phi * 7.0 + theta * 6.0 + time * 0.45 + s0);
-                double pulse = 1.0 + (0.03 + 0.04 * g3) * Math.sin(time * 0.1 + s0);
-                double rD = radius * Math.sin(theta) * wobble * pulse;
-                double hD = centerY + radius * Math.cos(theta) * pulse;
+                double rD = radius * sinTheta * wobble * pulse;
                 double r = Mth.lerp(g1, rP, rD);
-                double h = Mth.lerp(g1, hP, hD) + 0.012;
-                p[i][j] = base.add(Math.cos(phi) * r, h, Math.sin(phi) * r);
+                int idx = row + j;
+                PX[idx] = bx + SEG_COS[j] * r;
+                PY[idx] = by + h;
+                PZ[idx] = bz + SEG_SIN[j] * r;
                 double patch = 0.5 + 0.5 * Math.sin(phi * 2.0 + rho * 5.0 + s0 + time * 0.01);
                 int c = mix(GEL, GEL_PINK, (float) (0.35 * patch * patch));
                 c = mix(c, GEL_LIGHT, (float) (0.45 * (1.0 - rho) * (0.4 + 0.6 * g1)));
                 c = mix(GEL_PALE, c, vivid);
-                float shade = light * (0.78f + 0.22f * (float) Math.cos(Math.min(theta, Math.PI * 0.5) * g1));
-                col[i][j] = shade(c, shade);
-                float a = (float) Mth.lerp(g1, 0.78 - 0.45 * rho * rho, 0.84 - 0.1 * rho) * (0.7f + 0.3f * vivid);
-                if (!rising) a *= 0.4f + 0.6f * regrow;
-                alpha[i][j] = (int) (255 * a);
+                COL[idx] = shade(c, shade);
+                ALPHA[idx] = alphaInt;
             }
         }
         // Inside point, for which way each face looks: below a flat puddle, the ball's middle otherwise.
-        Vec3 inside = base.add(0.0, g1 < 1.0f ? -(1.0 - g1) + centerY * g1 : centerY, 0.0);
+        double inX = bx;
+        double inY = by + (g1 < 1.0f ? -(1.0 - g1) + centerY * g1 : centerY);
+        double inZ = bz;
         for (int i = 0; i < RINGS; i++) {
+            int r0 = i * stride;
+            int r1 = (i + 1) * stride;
             for (int j = 0; j < SEGMENTS; j++) {
-                Vec3 a = p[i][j];
-                Vec3 b = p[i][j + 1];
-                Vec3 c = p[i + 1][j + 1];
-                Vec3 d = p[i + 1][j];
-                Vec3 n = b.subtract(a).cross(d.subtract(a));
-                if (n.lengthSqr() < 1.0E-12) n = c.subtract(b).cross(a.subtract(b));
-                boolean outward = n.dot(a.add(c).scale(0.5).subtract(inside)) >= 0.0;
-                if (outward) {
-                    put(buffer, m, a, col[i][j], alpha[i][j]);
-                    put(buffer, m, b, col[i][j + 1], alpha[i][j + 1]);
-                    put(buffer, m, c, col[i + 1][j + 1], alpha[i + 1][j + 1]);
-                    put(buffer, m, d, col[i + 1][j], alpha[i + 1][j]);
+                int ia = r0 + j;
+                int ib = r0 + j + 1;
+                int ic = r1 + j + 1;
+                int id = r1 + j;
+                double bAx = PX[ib] - PX[ia], bAy = PY[ib] - PY[ia], bAz = PZ[ib] - PZ[ia];
+                double dAx = PX[id] - PX[ia], dAy = PY[id] - PY[ia], dAz = PZ[id] - PZ[ia];
+                double nx = bAy * dAz - bAz * dAy;
+                double ny = bAz * dAx - bAx * dAz;
+                double nz = bAx * dAy - bAy * dAx;
+                if (nx * nx + ny * ny + nz * nz < 1.0E-12) {
+                    double cBx = PX[ic] - PX[ib], cBy = PY[ic] - PY[ib], cBz = PZ[ic] - PZ[ib];
+                    double aBx = -bAx, aBy = -bAy, aBz = -bAz;
+                    nx = cBy * aBz - cBz * aBy;
+                    ny = cBz * aBx - cBx * aBz;
+                    nz = cBx * aBy - cBy * aBx;
+                }
+                double mx = (PX[ia] + PX[ic]) * 0.5 - inX;
+                double my = (PY[ia] + PY[ic]) * 0.5 - inY;
+                double mz = (PZ[ia] + PZ[ic]) * 0.5 - inZ;
+                if (nx * mx + ny * my + nz * mz >= 0.0) {
+                    put(buffer, m, ia);
+                    put(buffer, m, ib);
+                    put(buffer, m, ic);
+                    put(buffer, m, id);
                 } else {
-                    put(buffer, m, d, col[i + 1][j], alpha[i + 1][j]);
-                    put(buffer, m, c, col[i + 1][j + 1], alpha[i + 1][j + 1]);
-                    put(buffer, m, b, col[i][j + 1], alpha[i][j + 1]);
-                    put(buffer, m, a, col[i][j], alpha[i][j]);
+                    put(buffer, m, id);
+                    put(buffer, m, ic);
+                    put(buffer, m, ib);
+                    put(buffer, m, ia);
                 }
             }
         }
     }
 
-    private static void put(BufferBuilder buffer, Matrix4f m, Vec3 p, int rgb, int alpha) {
-        buffer.vertex(m, (float) p.x, (float) p.y, (float) p.z)
-                .color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, Mth.clamp(alpha, 0, 255)).endVertex();
+    private static void put(BufferBuilder buffer, Matrix4f m, int idx) {
+        int rgb = COL[idx];
+        buffer.vertex(m, (float) PX[idx], (float) PY[idx], (float) PZ[idx])
+                .color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, Mth.clamp(ALPHA[idx], 0, 255)).endVertex();
     }
 
     private static int shade(int rgb, float light) {

@@ -18,10 +18,8 @@ import faygolover.zoneartifacts.config.ModClientConfig;
 import faygolover.zoneartifacts.network.SyncAnomaliesPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.ShaderInstance;
-import net.minecraft.core.BlockPos;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
@@ -49,6 +47,8 @@ public final class Smoke {
     private record Volume(AABB box, float r, float g, float b, float density, float edge) {
     }
 
+    private static final List<Volume> VOLUMES = new ArrayList<>();
+
     private Smoke() {
     }
 
@@ -62,28 +62,32 @@ public final class Smoke {
         ShaderInstance shader = ZaShaders.smoke();
         if (shader == null) return;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
         float partial = event.getPartialTick();
-        List<Volume> volumes = new ArrayList<>();
+        List<Volume> volumes = VOLUMES;
+        volumes.clear();
 
         List<AABB> dusks = SumrakClient.zones();
         List<Integer> density = SumrakClient.densities();
         for (int i = 0; i < dusks.size(); i++) {
+            AABB box = dusks.get(i);
             // Deep inside one sees only black (the Dusk's own darkness on screen): nothing to march through.
             // Only once the sight is fully gone — at the edge one still sees, and the smoke must be there.
-            if (dusks.get(i).contains(cam) && SumrakClient.inside(partial) >= 0.97f) continue;
+            if (box.contains(cam) && SumrakClient.inside(partial) >= 0.97f) continue;
+            if (box.getCenter().distanceToSqr(cam) > MAX_DISTANCE * MAX_DISTANCE) continue;
+            if (frustum != null && !frustum.isVisible(box.inflate(0.5 * 2.5))) continue;
             int eff = i < density.size() ? density.get(i) : 3;
-            volumes.add(new Volume(dusks.get(i), 0.012f, 0.012f, 0.016f, 2.4f + 0.25f * eff, 0.5f));
+            volumes.add(new Volume(box, 0.012f, 0.012f, 0.016f, 2.4f + 0.25f * eff, 0.5f));
         }
-        float skyDarken = level.getSkyDarken(partial);
         for (SyncAnomaliesPacket.Entry entry : ClientAnomalyCache.entriesFor(level.dimension())) {
             if (!AnomalyTypeIds.DYMKA.equals(entry.typeId()) || !entry.visible() || !entry.enabled()) continue;
             AABB box = AnomalyGeometry.box(entry);
-            int packedLight = LevelRenderer.getLightColor(level, BlockPos.containing(box.getCenter()));
+            if (box.getCenter().distanceToSqr(cam) > MAX_DISTANCE * MAX_DISTANCE) continue;
+            if (frustum != null && !frustum.isVisible(box.inflate(0.7 * 2.5))) continue;
             float light = faygolover.zoneartifacts.client.ZoneLight.at(level, box.getCenter(), partial);
             int eff = ModClientConfig.effective(entry.intensity());
             volumes.add(new Volume(box, 0.73f * light, 0.75f * light, 0.77f * light, 0.32f + 0.07f * eff, 0.7f));
         }
-        volumes.removeIf(v -> v.box.getCenter().distanceToSqr(cam) > MAX_DISTANCE * MAX_DISTANCE);
         if (volumes.isEmpty()) return;
         // Far ones first, so near ones blend over them.
         volumes.sort(Comparator.comparingDouble((Volume v) -> v.box.getCenter().distanceToSqr(cam)).reversed());

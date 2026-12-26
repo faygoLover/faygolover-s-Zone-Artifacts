@@ -51,28 +51,39 @@ public final class LightningDraw {
      *  counter-clockwise as seen from the camera, so the quads survive back-face culling. */
     public static void ribbon(Matrix4f matrix, VertexConsumer buffer, Vec3[] points, float halfWidth,
                               int r, int g, int b, int a, Vec3 camPos) {
+        double camX = camPos.x, camY = camPos.y, camZ = camPos.z;
         for (int i = 0; i < points.length - 1; i++) {
             Vec3 pa = points[i];
             Vec3 pb = points[i + 1];
-            Vec3 toCam = camPos.subtract(pa.add(pb).scale(0.5));
-            double toCamLen = toCam.length();
-            if (toCamLen < 1.0E-4) continue;
-            toCam = toCam.scale(1.0 / toCamLen);
+            double ax = pa.x, ay = pa.y, az = pa.z;
+            double bx = pb.x, by = pb.y, bz = pb.z;
 
-            Vec3 segDir = pb.subtract(pa);
-            double segLen = segDir.length();
-            if (segLen < 1.0E-4) continue;
-            segDir = segDir.scale(1.0 / segLen);
+            double tcx = camX - (ax + bx) * 0.5;
+            double tcy = camY - (ay + by) * 0.5;
+            double tcz = camZ - (az + bz) * 0.5;
+            double toCamLen2 = tcx * tcx + tcy * tcy + tcz * tcz;
+            if (toCamLen2 < 1.0E-8) continue;
+            double invCam = 1.0 / Math.sqrt(toCamLen2);
+            tcx *= invCam; tcy *= invCam; tcz *= invCam;
 
-            Vec3 side = segDir.cross(toCam);
-            double sideLen = side.length();
-            if (sideLen < 1.0E-4) continue;
-            side = side.scale(halfWidth / sideLen);
+            double sdx = bx - ax, sdy = by - ay, sdz = bz - az;
+            double segLen2 = sdx * sdx + sdy * sdy + sdz * sdz;
+            if (segLen2 < 1.0E-8) continue;
+            double invSeg = 1.0 / Math.sqrt(segLen2);
+            sdx *= invSeg; sdy *= invSeg; sdz *= invSeg;
 
-            vertex(buffer, matrix, pa.subtract(side), r, g, b, a);
-            vertex(buffer, matrix, pa.add(side), r, g, b, a);
-            vertex(buffer, matrix, pb.add(side), r, g, b, a);
-            vertex(buffer, matrix, pb.subtract(side), r, g, b, a);
+            double sx = sdy * tcz - sdz * tcy;
+            double sy = sdz * tcx - sdx * tcz;
+            double sz = sdx * tcy - sdy * tcx;
+            double sideLen2 = sx * sx + sy * sy + sz * sz;
+            if (sideLen2 < 1.0E-8) continue;
+            double scale = halfWidth / Math.sqrt(sideLen2);
+            sx *= scale; sy *= scale; sz *= scale;
+
+            buffer.vertex(matrix, (float) (ax - sx), (float) (ay - sy), (float) (az - sz)).color(r, g, b, a).endVertex();
+            buffer.vertex(matrix, (float) (ax + sx), (float) (ay + sy), (float) (az + sz)).color(r, g, b, a).endVertex();
+            buffer.vertex(matrix, (float) (bx + sx), (float) (by + sy), (float) (bz + sz)).color(r, g, b, a).endVertex();
+            buffer.vertex(matrix, (float) (bx - sx), (float) (by - sy), (float) (bz - sz)).color(r, g, b, a).endVertex();
         }
     }
 
@@ -83,20 +94,40 @@ public final class LightningDraw {
      */
     public static void glow(Matrix4f matrix, VertexConsumer buffer, Vec3 center, double radius, Vec3 camPos,
                             int r, int g, int b, int centerAlpha, int slices) {
-        Vec3 toCam = camPos.subtract(center);
-        double len = toCam.length();
-        if (len < 1.0E-4 || radius <= 0) return;
-        toCam = toCam.scale(1.0 / len);
-        Vec3 up = Math.abs(toCam.y) < 0.95 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
-        Vec3 right = toCam.cross(up).normalize();
-        Vec3 upOnPlane = right.cross(toCam).normalize();
+        double cx = center.x, cy = center.y, cz = center.z;
+        double tcx = camPos.x - cx, tcy = camPos.y - cy, tcz = camPos.z - cz;
+        double len2 = tcx * tcx + tcy * tcy + tcz * tcz;
+        if (len2 < 1.0E-8 || radius <= 0) return;
+        double invLen = 1.0 / Math.sqrt(len2);
+        tcx *= invLen; tcy *= invLen; tcz *= invLen;
+
+        double rx, ry, rz;
+        if (Math.abs(tcy) < 0.95) {
+            rx = -tcz; ry = 0.0; rz = tcx;
+        } else {
+            rx = 0.0; ry = tcz; rz = -tcy;
+        }
+        double rInv = 1.0 / Math.sqrt(rx * rx + ry * ry + rz * rz);
+        rx *= rInv; ry *= rInv; rz *= rInv;
+        double ux = ry * tcz - rz * tcy;
+        double uy = rz * tcx - rx * tcz;
+        double uz = rx * tcy - ry * tcx;
 
         double[] circle = circle(slices);
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
         for (int i = 0; i < slices; i += 2) {
-            buffer.vertex(matrix, (float) center.x, (float) center.y, (float) center.z).color(r, g, b, centerAlpha).endVertex();
-            rim(buffer, matrix, center, right, upOnPlane, radius, circle, Math.min(i + 2, slices), r, g, b);
-            rim(buffer, matrix, center, right, upOnPlane, radius, circle, i + 1, r, g, b);
-            rim(buffer, matrix, center, right, upOnPlane, radius, circle, i, r, g, b);
+            buffer.vertex(matrix, fcx, fcy, fcz).color(r, g, b, centerAlpha).endVertex();
+            int i2 = Math.min(i + 2, slices);
+            double u2 = circle[i2 * 2] * radius, v2 = circle[i2 * 2 + 1] * radius;
+            buffer.vertex(matrix, (float) (cx + rx * u2 + ux * v2), (float) (cy + ry * u2 + uy * v2),
+                    (float) (cz + rz * u2 + uz * v2)).color(r, g, b, 0).endVertex();
+            int i1 = i + 1;
+            double u1 = circle[i1 * 2] * radius, v1 = circle[i1 * 2 + 1] * radius;
+            buffer.vertex(matrix, (float) (cx + rx * u1 + ux * v1), (float) (cy + ry * u1 + uy * v1),
+                    (float) (cz + rz * u1 + uz * v1)).color(r, g, b, 0).endVertex();
+            double u0 = circle[i * 2] * radius, v0 = circle[i * 2 + 1] * radius;
+            buffer.vertex(matrix, (float) (cx + rx * u0 + ux * v0), (float) (cy + ry * u0 + uy * v0),
+                    (float) (cz + rz * u0 + uz * v0)).color(r, g, b, 0).endVertex();
         }
     }
 

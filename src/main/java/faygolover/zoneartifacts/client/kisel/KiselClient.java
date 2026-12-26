@@ -25,8 +25,8 @@ import faygolover.zoneartifacts.registry.ModParticles;
 import faygolover.zoneartifacts.registry.ModSounds;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
@@ -65,12 +65,55 @@ public final class KiselClient {
     private static final double VISIBLE_RADIUS = 48.0;
     private static final int RINGS = 10;
     private static final int SEGMENTS = 36;
+    private static final int BLOB_SEGS = 14;
+    private static final int PATCH_SEGS = 12;
     /** How many Kisels are heard at once, and how loud each by closeness rank. */
     private static final float[] RANK_GAIN = {1.0f, 0.4f, 0.2f};
     private static final int GLOW_RGB = 0x4CD01E;
     private static final RandomSource RANDOM = RandomSource.create();
 
-    private record LightSpot(Vec3 pos, Vec3 normal, double distance) {
+    private static final double[] SEG_PHI = new double[SEGMENTS + 1];
+    private static final double[] SEG_COS = new double[SEGMENTS + 1];
+    private static final double[] SEG_SIN = new double[SEGMENTS + 1];
+    private static final double[] BLOB_ANG = new double[BLOB_SEGS + 1];
+    private static final double[] BLOB_COS = new double[BLOB_SEGS + 1];
+    private static final double[] BLOB_SIN = new double[BLOB_SEGS + 1];
+    private static final double[] PATCH_COS = new double[PATCH_SEGS + 1];
+    private static final double[] PATCH_SIN = new double[PATCH_SEGS + 1];
+
+    static {
+        for (int j = 0; j <= SEGMENTS; j++) {
+            double phi = Math.PI * 2.0 * j / SEGMENTS;
+            SEG_PHI[j] = phi;
+            SEG_COS[j] = Math.cos(phi);
+            SEG_SIN[j] = Math.sin(phi);
+        }
+        for (int i = 0; i <= BLOB_SEGS; i++) {
+            double a = Math.PI * 2.0 * i / BLOB_SEGS;
+            BLOB_ANG[i] = a;
+            BLOB_COS[i] = Math.cos(a);
+            BLOB_SIN[i] = Math.sin(a);
+        }
+        for (int i = 0; i <= PATCH_SEGS; i++) {
+            double a = Math.PI * 2.0 * i / PATCH_SEGS;
+            PATCH_COS[i] = Math.cos(a);
+            PATCH_SIN[i] = Math.sin(a);
+        }
+    }
+
+    // Reusable scratch buffers for surface() (render thread only).
+    private static final int GRID_SIZE = (RINGS + 1) * (SEGMENTS + 1);
+    private static final float[] SX = new float[GRID_SIZE];
+    private static final float[] SY = new float[GRID_SIZE];
+    private static final float[] SZ = new float[GRID_SIZE];
+    private static final int[] SCOL = new int[GRID_SIZE];
+    private static final int[] SAL = new int[GRID_SIZE];
+    private static final double[] OUTLINE_R = new double[SEGMENTS + 1];
+    private static final double[] BLOB_R = new double[BLOB_SEGS + 1];
+    private static float[] hotWeights = new float[32];
+    private static final List<State> VISIBLE = new ArrayList<>();
+
+    private record LightSpot(double x, double y, double z, double tx, double ty, double tz, double bx, double by, double bz, double distance) {
     }
 
     /** A seething spot: offset from the centre, its radius, and whether it only opens while seething. */
@@ -247,7 +290,11 @@ public final class KiselClient {
                 BlockHitResult hit = Razlom.clipBlocks(level, from, from.add(dir.scale(reach)));
                 if (hit.getType() == HitResult.Type.MISS) continue;
                 Vec3 n = Vec3.atLowerCornerOf(hit.getDirection().getNormal());
-                spots.add(new LightSpot(hit.getLocation().add(n.scale(0.01)), n, hit.getLocation().distanceTo(from)));
+                Vec3 loc = hit.getLocation().add(n.scale(0.01));
+                Vec3 helper = Math.abs(n.y) > 0.9 ? new Vec3(1, 0, 0) : new Vec3(0, 1, 0);
+                Vec3 t = n.cross(helper).normalize();
+                Vec3 b = n.cross(t).normalize();
+                spots.add(new LightSpot(loc.x, loc.y, loc.z, t.x, t.y, t.z, b.x, b.y, b.z, hit.getLocation().distanceTo(from)));
             }
             hots.add(new Hot(dx, dz, hr, isExtra, spots));
         }
@@ -263,6 +310,22 @@ public final class KiselClient {
         float partial = event.getPartialTick();
         float time = (mc.level.getGameTime() % 72000L) + partial;
         Vec3 cam = event.getCamera().getPosition();
+        Frustum frustum = event.getFrustum();
+        List<State> visible = VISIBLE;
+        visible.clear();
+        for (State state : STATES.values()) {
+            if (!state.entry.visible()) continue;
+            if (frustum != null) {
+                AABB zone = AnomalyGeometry.box(state.entry);
+                double reach = Kisel.maxReach(state.entry.size()) - Kisel.reactRadius(state.entry.size())
+                        + Math.min(3.0, 1.2 + 0.3 * state.entry.size()) + 0.7; // tongues, then their light on the walls
+                if (!frustum.isVisible(new AABB(zone.minX - reach, Math.min(zone.minY, state.surfaceY) - reach, zone.minZ - reach,
+                        zone.maxX + reach, Math.max(zone.maxY, state.surfaceY) + reach, zone.maxZ + reach))) continue;
+            }
+            visible.add(state);
+        }
+        if (visible.isEmpty()) return;
+
         PoseStack poseStack = event.getPoseStack();
         poseStack.pushPose();
         poseStack.translate(-cam.x, -cam.y, -cam.z);
@@ -278,8 +341,8 @@ public final class KiselClient {
         RenderSystem.depthMask(false);
         BufferBuilder body = Tesselator.getInstance().getBuilder();
         body.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-        for (State state : STATES.values()) {
-            if (state.entry.visible()) surface(body, m, state, time, Mth.lerp(partial, state.prevActivity, state.activity));
+        for (State state : visible) {
+            surface(body, m, state, time, Mth.lerp(partial, state.prevActivity, state.activity));
         }
         BufferUploader.drawWithShader(body.end());
         RenderSystem.depthMask(true);
@@ -289,11 +352,11 @@ public final class KiselClient {
         // The glow of its seething spots, and their light on what's close by.
         MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
         VertexConsumer glow = bufferSource.getBuffer(GlowRenderType.GLOW);
-        for (State state : STATES.values()) {
-            if (!state.entry.visible()) continue;
+        for (State state : visible) {
             float act = Mth.lerp(partial, state.prevActivity, state.activity);
             AABB zone = AnomalyGeometry.box(state.entry);
-            Vec3 c = zone.getCenter();
+            double cx = (zone.minX + zone.maxX) * 0.5;
+            double cz = (zone.minZ + zone.maxZ) * 0.5;
             float strength = 0.16f + 0.24f * act;
             double reach = Math.min(3.0, 1.2 + 0.3 * state.entry.size());
             int i = 0;
@@ -303,18 +366,21 @@ public final class KiselClient {
                 if (w <= 0.01f) continue;
                 // Slow, gentle breathing of each spot on its own (no flicker).
                 float breath = 0.9f + 0.1f * Mth.sin(time * 0.02f + i * 1.7f);
-                Vec3 at = new Vec3(c.x + hot.dx(), state.surfaceY + 0.008, c.z + hot.dz());
-                blob(glow, m, at, hot.radius() * (0.9 + 0.25 * act), GLOW_RGB, (int) (255 * strength * w * breath), i, time);
-                blob(glow, m, at.add(0.0, 0.002, 0.0), hot.radius() * 0.45, 0x8CFF50, (int) (255 * strength * 0.7f * w * breath), i + 7, time);
+                double hx = cx + hot.dx();
+                double hy = state.surfaceY + 0.008;
+                double hz = cz + hot.dz();
+                blob(glow, m, hx, hy, hz, hot.radius() * (0.9 + 0.25 * act), GLOW_RGB, (int) (255 * strength * w * breath), i, time);
+                blob(glow, m, hx, hy + 0.002, hz, hot.radius() * 0.45, 0x8CFF50, (int) (255 * strength * 0.7f * w * breath), i + 7, time);
                 for (LightSpot spot : hot.spots()) {
                     double k = 1.0 - spot.distance() / reach;
                     if (k <= 0.0) continue;
                     int a = (int) (Mth.clamp(strength * w * (float) (k * k) * 0.3f, 0.0f, 1.0f) * 255);
                     if (a <= 2) continue;
-                    patch(glow, m, spot.pos(), spot.normal(), 0.35 + 0.35 * (1.0 - k), GLOW_RGB, a);
+                    patch(glow, m, spot, 0.35 + 0.35 * (1.0 - k), GLOW_RGB, a);
                 }
             }
         }
+        visible.clear();
         bufferSource.endBatch(GlowRenderType.GLOW);
         poseStack.popPose();
     }
@@ -322,74 +388,113 @@ public final class KiselClient {
     /** The puddle: dark liquid with a soft torn rim, lighter around its seething spots. */
     private static void surface(VertexConsumer buffer, Matrix4f m, State state, float time, float activity) {
         AABB zone = AnomalyGeometry.box(state.entry);
-        Vec3 c = zone.getCenter();
+        double cx = (zone.minX + zone.maxX) * 0.5;
+        double cz = (zone.minZ + zone.maxZ) * 0.5;
         long seed = state.entry.pos().asLong();
         Kisel.Tongue[] tongues = Kisel.tongues(seed);
         double y0 = state.surfaceY;
-        Vec3[][] p = new Vec3[RINGS + 1][SEGMENTS + 1];
-        int[][] col = new int[RINGS + 1][SEGMENTS + 1];
-        int[][] al = new int[RINGS + 1][SEGMENTS + 1];
+        List<Hot> hots = state.hots;
+        int hotCount = hots.size();
+        if (hotWeights.length < hotCount) hotWeights = new float[hotCount];
+        for (int h = 0; h < hotCount; h++) {
+            hotWeights[h] = weight(hots.get(h), activity);
+        }
+        // Compute outline radius once per sector (not once per ring x sector).
+        double size = state.entry.size();
+        for (int j = 0; j <= SEGMENTS; j++) {
+            OUTLINE_R[j] = Kisel.outline(size, seed, tongues, SEG_PHI[j], activity);
+        }
+        int stride = SEGMENTS + 1;
         for (int i = 0; i <= RINGS; i++) {
             double rho = i / (double) RINGS;
+            float fade = (float) Math.min(1.0, (1.0 - rho) / 0.25);
+            int baseColor = rho < 0.5 ? 0x2A7A14 : 0x1D540D;
+            int alpha = i == RINGS ? 0 : (int) (255 * (0.55 + 0.35 * fade));
+            int row = i * stride;
             for (int j = 0; j <= SEGMENTS; j++) {
-                double phi = Math.PI * 2.0 * j / SEGMENTS;
-                // Its edge: just past the react circle at rest, tongues building out while it seethes.
-                double r = rho * Kisel.outline(state.entry.size(), seed, tongues, phi, activity);
-                double x = c.x + Math.cos(phi) * r;
-                double z = c.z + Math.sin(phi) * r;
+                double r = rho * OUTLINE_R[j];
+                double dx = SEG_COS[j] * r;
+                double dz = SEG_SIN[j] * r;
+                double x = cx + dx;
+                double z = cz + dz;
                 double heat = 0.0;
-                for (Hot hot : state.hots) {
-                    double d = Math.hypot(x - c.x - hot.dx(), z - c.z - hot.dz()) / (hot.radius() * 1.3);
-                    if (d < 1.0) heat = Math.max(heat, (1.0 - d * d) * weight(hot, activity));
+                for (int h = 0; h < hotCount; h++) {
+                    float w = hotWeights[h];
+                    if (w <= 0.0f) continue;
+                    Hot hot = hots.get(h);
+                    double invRad = 1.0 / (hot.radius() * 1.3);
+                    double hdx = (dx - hot.dx()) * invRad;
+                    double hdz = (dz - hot.dz()) * invRad;
+                    double d2 = hdx * hdx + hdz * hdz;
+                    if (d2 < 1.0) heat = Math.max(heat, (1.0 - d2) * w);
                 }
                 double wave = 0.005 * Math.sin(x * 4.0 + time * 0.09) * Math.sin(z * 4.3 - time * 0.07) * (1.0 + 2.0 * heat * activity);
-                p[i][j] = new Vec3(x, y0 + wave, z);
-                float fade = (float) Math.min(1.0, (1.0 - rho) / 0.25);
-                col[i][j] = mix(rho < 0.5 ? 0x2A7A14 : 0x1D540D, 0x48A824, (float) (heat * (0.55 + 0.3 * activity)));
-                al[i][j] = i == RINGS ? 0 : (int) (255 * (0.55 + 0.35 * fade));
+                int idx = row + j;
+                SX[idx] = (float) x;
+                SY[idx] = (float) (y0 + wave);
+                SZ[idx] = (float) z;
+                SCOL[idx] = mix(baseColor, 0x48A824, (float) (heat * (0.55 + 0.3 * activity)));
+                SAL[idx] = alpha;
             }
         }
         for (int i = 0; i < RINGS; i++) {
+            int r0 = i * stride;
+            int r1 = (i + 1) * stride;
             for (int j = 0; j < SEGMENTS; j++) {
-                put(buffer, m, p[i][j], col[i][j], al[i][j]);
-                put(buffer, m, p[i + 1][j], col[i + 1][j], al[i + 1][j]);
-                put(buffer, m, p[i + 1][j + 1], col[i + 1][j + 1], al[i + 1][j + 1]);
-                put(buffer, m, p[i][j + 1], col[i][j + 1], al[i][j + 1]);
+                put(buffer, m, r0 + j);
+                put(buffer, m, r1 + j);
+                put(buffer, m, r1 + j + 1);
+                put(buffer, m, r0 + j + 1);
             }
         }
     }
 
-    /** A soft, slightly lumpy glowing blob lying flat on the surface. */
-    private static void blob(VertexConsumer buffer, Matrix4f m, Vec3 c, double radius, int rgb, int alpha, int seed, float time) {
+    /** A soft, slightly lumpy glowing blob lying flat on the surface (2 fan slices per quad). */
+    private static void blob(VertexConsumer buffer, Matrix4f m, double cx, double cy, double cz,
+                             double radius, int rgb, int alpha, int seed, float time) {
         if (alpha <= 2) return;
-        int n = 14;
-        for (int i = 0; i < n; i++) {
-            double a0 = Math.PI * 2.0 * i / n;
-            double a1 = Math.PI * 2.0 * (i + 1) / n;
-            double r0 = radius * (0.85 + 0.15 * Math.sin(a0 * 3.0 + seed + time * 0.01));
-            double r1 = radius * (0.85 + 0.15 * Math.sin(a1 * 3.0 + seed + time * 0.01));
-            put(buffer, m, c, rgb, alpha);
-            put(buffer, m, c.add(Math.cos(a0) * r0, 0.0, Math.sin(a0) * r0), rgb, 0);
-            put(buffer, m, c.add(Math.cos(a1) * r1, 0.0, Math.sin(a1) * r1), rgb, 0);
-            put(buffer, m, c.add(Math.cos(a1) * r1, 0.0, Math.sin(a1) * r1), rgb, 0);
+        int cr = (rgb >> 16) & 0xFF;
+        int cg = (rgb >> 8) & 0xFF;
+        int cb = rgb & 0xFF;
+        int ca = Mth.clamp(alpha, 0, 255);
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        double phase = seed + time * 0.01;
+        for (int i = 0; i <= BLOB_SEGS; i++) {
+            BLOB_R[i] = radius * (0.85 + 0.15 * Math.sin(BLOB_ANG[i] * 3.0 + phase));
+        }
+        for (int i = 0; i < BLOB_SEGS; i += 2) {
+            int i1 = i + 1;
+            int i2 = i + 2;
+            buffer.vertex(m, fcx, fcy, fcz).color(cr, cg, cb, ca).endVertex();
+            buffer.vertex(m, (float) (cx + BLOB_COS[i] * BLOB_R[i]), fcy, (float) (cz + BLOB_SIN[i] * BLOB_R[i])).color(cr, cg, cb, 0).endVertex();
+            buffer.vertex(m, (float) (cx + BLOB_COS[i1] * BLOB_R[i1]), fcy, (float) (cz + BLOB_SIN[i1] * BLOB_R[i1])).color(cr, cg, cb, 0).endVertex();
+            buffer.vertex(m, (float) (cx + BLOB_COS[i2] * BLOB_R[i2]), fcy, (float) (cz + BLOB_SIN[i2] * BLOB_R[i2])).color(cr, cg, cb, 0).endVertex();
         }
     }
 
-    /** A soft round patch of light lying on a surface. */
-    private static void patch(VertexConsumer buffer, Matrix4f m, Vec3 c, Vec3 normal, double radius, int rgb, int alpha) {
-        Vec3 helper = Math.abs(normal.y) > 0.9 ? new Vec3(1, 0, 0) : new Vec3(0, 1, 0);
-        Vec3 t = normal.cross(helper).normalize();
-        Vec3 b = normal.cross(t).normalize();
-        int n = 12;
-        for (int i = 0; i < n; i++) {
-            double a0 = Math.PI * 2.0 * i / n;
-            double a1 = Math.PI * 2.0 * (i + 1) / n;
-            Vec3 p0 = c.add(t.scale(Math.cos(a0) * radius)).add(b.scale(Math.sin(a0) * radius));
-            Vec3 p1 = c.add(t.scale(Math.cos(a1) * radius)).add(b.scale(Math.sin(a1) * radius));
-            put(buffer, m, c, rgb, alpha);
-            put(buffer, m, p0, rgb, 0);
-            put(buffer, m, p1, rgb, 0);
-            put(buffer, m, p1, rgb, 0);
+    /** A soft round patch of light lying on a surface (2 fan slices per quad, precomputed basis). */
+    private static void patch(VertexConsumer buffer, Matrix4f m, LightSpot s, double radius, int rgb, int alpha) {
+        int cr = (rgb >> 16) & 0xFF;
+        int cg = (rgb >> 8) & 0xFF;
+        int cb = rgb & 0xFF;
+        int ca = Mth.clamp(alpha, 0, 255);
+        double cx = s.x(), cy = s.y(), cz = s.z();
+        double tx = s.tx() * radius, ty = s.ty() * radius, tz = s.tz() * radius;
+        double bx = s.bx() * radius, by = s.by() * radius, bz = s.bz() * radius;
+        float fcx = (float) cx, fcy = (float) cy, fcz = (float) cz;
+        for (int i = 0; i < PATCH_SEGS; i += 2) {
+            int i1 = i + 1;
+            int i2 = i + 2;
+            buffer.vertex(m, fcx, fcy, fcz).color(cr, cg, cb, ca).endVertex();
+            buffer.vertex(m, (float) (cx + tx * PATCH_COS[i] + bx * PATCH_SIN[i]),
+                    (float) (cy + ty * PATCH_COS[i] + by * PATCH_SIN[i]),
+                    (float) (cz + tz * PATCH_COS[i] + bz * PATCH_SIN[i])).color(cr, cg, cb, 0).endVertex();
+            buffer.vertex(m, (float) (cx + tx * PATCH_COS[i1] + bx * PATCH_SIN[i1]),
+                    (float) (cy + ty * PATCH_COS[i1] + by * PATCH_SIN[i1]),
+                    (float) (cz + tz * PATCH_COS[i1] + bz * PATCH_SIN[i1])).color(cr, cg, cb, 0).endVertex();
+            buffer.vertex(m, (float) (cx + tx * PATCH_COS[i2] + bx * PATCH_SIN[i2]),
+                    (float) (cy + ty * PATCH_COS[i2] + by * PATCH_SIN[i2]),
+                    (float) (cz + tz * PATCH_COS[i2] + bz * PATCH_SIN[i2])).color(cr, cg, cb, 0).endVertex();
         }
     }
 
@@ -401,8 +506,9 @@ public final class KiselClient {
         return (r << 16) | (g << 8) | bl;
     }
 
-    private static void put(VertexConsumer buffer, Matrix4f m, Vec3 p, int rgb, int alpha) {
-        buffer.vertex(m, (float) p.x, (float) p.y, (float) p.z)
-                .color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, Mth.clamp(alpha, 0, 255)).endVertex();
+    private static void put(VertexConsumer buffer, Matrix4f m, int idx) {
+        int rgb = SCOL[idx];
+        buffer.vertex(m, SX[idx], SY[idx], SZ[idx])
+                .color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, Mth.clamp(SAL[idx], 0, 255)).endVertex();
     }
 }
